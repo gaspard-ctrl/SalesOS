@@ -110,7 +110,7 @@ Nouvelle migration `supabase/migrations/learning_sessions.sql`, calquée sur `ch
 CREATE TABLE IF NOT EXISTS learning_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,
-  title TEXT,                       -- ex: "Roleplay Engie - négo renouvellement"
+  title TEXT,                       -- ex: "Roleplay Acme - négo renouvellement"
   status TEXT NOT NULL DEFAULT 'running',  -- running | done | error
   context JSONB NOT NULL DEFAULT '{}',     -- { companyName, dealId, freeText, claapIds, fileIds }
   input_messages JSONB NOT NULL DEFAULT '[]',

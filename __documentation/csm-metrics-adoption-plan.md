@@ -20,7 +20,7 @@ Source : `1C14dl1rGbsC7saqVmCHeI5Gn4aG30qHLAfhglWFu1Nk`, onglets Dashboard KPI, 
 Paramètres, Historique, Listes, Guide & Légende.
 
 **Ce qu'il apporte (à garder)**
-- Granularité **programme** (ADYEN · Programme principal / ADYEN · Fit to Lead).
+- Granularité **programme** (ACME · Programme principal / ACME · Fit to Lead).
 - Health score = moyenne pondérée : Activation 25 % · Actifs 30 j 30 % · Complétion 25 % ·
   Satisfaction 20 %, chaque composante notée vs une cible (80 % / 50 % / 60 % / CSAT 3,0 à 4,5),
   composante sans donnée ignorée (poids redistribué), puis **ajustement CSM ±30**.
@@ -39,13 +39,12 @@ Paramètres, Historique, Listes, Guide & Légende.
 - "Date dernier contact" vide sur 28 programmes : CoachelloHQ le calcule déjà (HubSpot + Claap).
 - Crédits consommés / restants vides partout : l'API KPI les fournit.
 - **"% actifs 30 j / 60 j" est mal interprété.** Les valeurs sont exactement les
-  `engagement_rate_30d/60d` de l'API (Informa 55/80, Temenos 29/47, Enedis 23/39, CRFEG 9/34,
-  Teknor 56/69), c'est-à-dire "1re session dans les 30/60 jours après l'inscription". Ce n'est pas
+  `engagement_rate_30d/60d` de l'API (vérifié sur 5 comptes), c'est-à-dire "1re session dans les 30/60 jours après l'inscription". Ce n'est pas
   une activité récente. Or c'est la composante la plus lourde du score (30 %, décrite comme
   "meilleur signal d'usage réel"). Un compte où tout le monde a démarré vite puis arrêté reste vert.
   Les nouveaux champs `active_30d_count` / `active_60d_count` (cf. §5) donnent enfin le vrai chiffre.
 - Les chiffres par programme n'étaient pas reproductibles depuis l'API (niveau entreprise) :
-  Stoiximan 7 users dans le Sheet vs 22 dans l'API, Allianz 29 vs 53, Vinci 14 vs 43. Possible
+  sur 3 comptes, 7 users dans le Sheet vs 22 dans l'API, 29 vs 53, 14 vs 43. Possible
   depuis le 2026-11-27 (liste des programmes, §3) : à vérifier sur ces 3 comptes au premier refresh.
 
 ## 3. L'API disponible
@@ -59,7 +58,7 @@ le dev le 2026-11-19, à stocker en env Netlify `PLATFORM_KPI_API_KEY`, jamais d
   entreprise = 0,1 à 3,5 s. Consigne du dev : ne pas l'appeler souvent (requête lourde, elle
   alimente aussi la page KPI de l'admin).
 - **2 appels obligatoires** : `coaching_type=human` puis `coaching_type=ai` (un `all` est refusé,
-  risque de timeout). Les clients 100 % AI (PMI 12 575 users, Generali, DP World AI Roleplays)
+  risque de timeout). Les clients 100 % AI (3 comptes)
   n'apparaissent qu'en AI.
 - Paramètres : `company_id`, `program_id`, `group_id`, `label_ids`, `coaching_type`,
   `start_date`/`end_date`.
@@ -79,17 +78,17 @@ le dev le 2026-11-19, à stocker en env Netlify `PLATFORM_KPI_API_KEY`, jamais d
 - `engaged_30d` = 1re session dans les 30 j après l'inscription, pas une activité récente.
 - `start_date/end_date` filtre la **cohorte d'inscription** pour les champs actuels ; les nouveaux
   champs d'activité et de sessions compteront les sessions de la période.
-- Délais avant 1re session négatifs (Kering, Generali, DP World) : 1re session antérieure à
+- Délais avant 1re session négatifs (3 comptes) : 1re session antérieure à
   l'inscription (migrations manuelles, changements de groupe, réinscriptions). Le dev regarde.
   Chez nous : valeur < 0 = non affichée, jamais utilisée dans un score.
 - **Expirées** : déjà exclues de l'appel complet. Une entreprise qui disparaît d'un snapshot au
   suivant = expirée (signal de churn à remonter).
-- **Comptes de test** (ACME, AdminSandbox, DEMOs) : la liste d'exclusion interne du dev était
+- **Comptes de test** (internes et démos) : la liste d'exclusion interne du dev était
   périmée, il la met à jour. On garde une liste d'exclusion de secours chez nous.
 - Sans réponse à ce jour : `single_session_no_followup` identique en human et en AI,
-  `onboarding_completed` > `onboarding_started` sur 5 entreprises. Renaissance à 150 % de conso.
+  `onboarding_completed` > `onboarding_started` sur 5 entreprises. Un compte à 150 % de conso.
 - En AI : statuts à 0, crédits à null. En `license_used` : credits_total = 0, pas de taux.
-- Noms différents de HubSpot (MicrosoftModernWork, XplorTechnologies, CRFEG-CRFE).
+- Noms parfois différents de HubSpot (nom interne, sigle, filiale).
 
 **Liste des programmes** (ouverte le 2026-11-27, consigne du dev : "don't over use it")
 
@@ -223,8 +222,8 @@ Netlify scheduled fn (1x/nuit) ──► platform-kpi-refresh-background.mts
 - **Récence** : `active_30d_count` et `last_session_at` dès leur livraison. Les snapshots servent
   ensuite à la tendance (↑/↓) et à détecter les entreprises expirées. Tant que les champs ne sont
   pas livrés : diff entre snapshots (crédits consommés, nouveaux users démarrés).
-- **Mapping entreprise** : `clients.platform_company_ids int[]` (plusieurs possibles : Enedis +
-  Enedis-Pilot, CRFEG-CRFE + CRFEG-LFS). Pré-rempli par rapprochement de noms, corrigé à la main via
+- **Mapping entreprise** : `clients.platform_company_ids int[]` (plusieurs possibles : un
+  compte et son pilote, deux entités d'un même client). Pré-rempli par rapprochement de noms, corrigé à la main via
   un modal calqué sur `billing-link-modal.tsx`. Liste d'exclusion de secours des comptes de test.
 - **Programmes, charge minimale** (consigne "don't over use it") : la liste n'est appelée que
   pour les entreprises reliées à un client et hors liste d'exclusion, 1x/semaine, en séquentiel,
@@ -307,7 +306,7 @@ Avec les programmes : un score par programme, le score du compte = pire programm
 - Métriques et score par programme, 1 ligne = 1 programme comme le Sheet (crédits au niveau
   entreprise). Avec les champs actuels tout de suite (users, activation), puis les champs de la
   phase 1 dès leur livraison.
-- Contrôle sur Stoiximan, Allianz et Vinci (écarts Sheet vs API, §2).
+- Contrôle sur les 3 comptes en écart (Sheet vs API, §2).
 - CSAT dans le score si la clé obtient l'accès à l'endpoint `ratings` (§5, à l'étude).
 
 **Phase 3, décommissionnement du Sheet**
