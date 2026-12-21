@@ -85,9 +85,16 @@ const IMPORTANCE_TO_INTEREST: Record<NewsImportance, number> = { high: 0.9, medi
 
 export async function rankClientNews(
   items: NewsItem[],
-  opts: { companyName: string; userId?: string | null; feature?: string; programContext?: string | null },
-): Promise<{ items: NewsItem[]; ignored: number; error?: string }> {
-  if (items.length === 0 || !process.env.ANTHROPIC_API_KEY) return { items, ignored: 0 };
+  opts: {
+    companyName: string;
+    userId?: string | null;
+    feature?: string;
+    programContext?: string | null;
+    // Titres déjà sur la fiche : un article qui reprend le même événement est écarté.
+    knownTitles?: string[];
+  },
+): Promise<{ items: NewsItem[]; ignored: number; ranked: boolean; error?: string }> {
+  if (items.length === 0 || !process.env.ANTHROPIC_API_KEY) return { items, ignored: 0, ranked: false };
 
   const model = await getModelPreference("clients", NEWS_RANK_MODEL);
 
@@ -108,7 +115,7 @@ export async function rankClientNews(
 You help the Account Manager / Customer Success who manages this account. For each article below, give its category, its importance for the account team, a one-sentence "why it matters" (risk or opportunity for the coaching program, e.g. new People leader = new sponsor to meet, layoffs = budget risk, new stores = more managers to coach), keep=false if it is noise, and duplicate_of when several articles cover the same event (keep only the first).
 Be concrete and sober in "why it matters": stick to what the article says, no speculation, no hype words.
 
-${list}
+${opts.knownTitles?.length ? `Already on the account page (an article below about the same event = keep false):\n${opts.knownTitles.map((t) => `- ${t}`).join("\n")}\n\nArticles to rate:\n` : ""}${list}
 
 ${NO_EM_DASH_RULE_EN}`;
 
@@ -139,10 +146,10 @@ ${NO_EM_DASH_RULE_EN}`;
     }
   } catch (e) {
     console.warn(`[clients/rank-news] ranking failed for "${opts.companyName}":`, e instanceof Error ? e.message : e);
-    return { items, ignored: 0, error: e instanceof Error ? e.message : String(e) };
+    return { items, ignored: 0, ranked: false, error: e instanceof Error ? e.message : String(e) };
   }
 
-  if (parsed.length === 0) return { items, ignored: 0, error: "The AI returned no ranking" };
+  if (parsed.length === 0) return { items, ignored: 0, ranked: false, error: "The AI returned no ranking" };
 
   const byIndex = new Map<number, RankResult>();
   for (const r of parsed) byIndex.set(r.index, r);
@@ -170,5 +177,5 @@ ${NO_EM_DASH_RULE_EN}`;
     });
   });
 
-  return { items: out, ignored };
+  return { items: out, ignored, ranked: true };
 }

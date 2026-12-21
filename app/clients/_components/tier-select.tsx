@@ -28,12 +28,15 @@ export function TierSelect({
   tier,
   onSaved,
   size = "sm",
+  variant = "pill",
   title,
 }: {
   clientId: string;
   tier: ClientTier | null;
   onSaved: (tier: ClientTier | null) => void;
   size?: keyof typeof SIZES;
+  // "text" : simple texte cliquable, pour la ligne grise sous le nom (/clients).
+  variant?: "pill" | "text";
   title?: string;
 }) {
   const { toast } = useToast();
@@ -54,6 +57,24 @@ export function TierSelect({
     } finally {
       setSaving(false);
     }
+  }
+
+  if (variant === "text") {
+    // Le <select> natif, invisible, recouvre le texte : largeur exacte du
+    // libellé, menu du navigateur conservé.
+    return (
+      <span className="ch-tier-text" data-tier={tier ?? "none"} onClick={(e) => e.stopPropagation()} title={title ?? TIER_HINT} style={{ opacity: saving ? 0.5 : 1 }}>
+        {tier ? `Tier ${tier}` : "Set tier"}
+        <select value={tier ?? ""} disabled={saving} onChange={(e) => void change(e.target.value)} aria-label="Account tier">
+          <option value="">No tier</option>
+          {CLIENT_TIERS.map((n) => (
+            <option key={n} value={n}>
+              Tier {n}
+            </option>
+          ))}
+        </select>
+      </span>
+    );
   }
 
   return (

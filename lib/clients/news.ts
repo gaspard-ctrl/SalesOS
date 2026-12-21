@@ -99,6 +99,32 @@ export async function fetchClientNews(opts: {
   return { refreshed_at: new Date().toISOString(), items, errors: errors.length ? errors : undefined };
 }
 
+/**
+ * Sépare les articles du passage courant : déjà jugés (gardés sur la fiche ou
+ * écartés comme bruit à un passage précédent) ou à juger. Seuls les seconds
+ * passent par l'IA (rankClientNews).
+ */
+export function splitUnseenNews(previous: News | null, fresh: News): { unseen: NewsItem[]; knownIgnored: number } {
+  const kept = new Set((previous?.items ?? []).filter((it) => it.importance).map((it) => titleKey(it.title)));
+  const judged = new Set(previous?.judged_keys ?? []);
+  const unseen: NewsItem[] = [];
+  let knownIgnored = 0;
+  for (const it of fresh.items) {
+    const k = titleKey(it.title);
+    if (kept.has(k)) continue;
+    if (judged.has(k)) knownIgnored++;
+    else unseen.push(it);
+  }
+  return { unseen, knownIgnored };
+}
+
+const JUDGED_KEYS_MAX = 400;
+
+/** Mémoire des articles déjà jugés (les plus récents en tête). */
+export function rememberJudged(previous: News | null, judged: NewsItem[]): string[] {
+  return [...new Set([...judged.map((it) => titleKey(it.title)), ...(previous?.judged_keys ?? [])])].slice(0, JUDGED_KEYS_MAX);
+}
+
 // Fusionne les news du passage courant (déjà rankées) avec l'historique : les
 // news connues gardent leur first_seen_at (badge "New" seulement au 1er
 // passage), les nouvelles prennent `now`. Purge au-delà de 12 mois et des
@@ -143,7 +169,13 @@ export function mergeNewsHistory(
     .slice(0, 30);
 
   return {
-    news: { refreshed_at: fresh.refreshed_at, items, errors: fresh.errors, ignored_count: fresh.ignored_count },
+    news: {
+      refreshed_at: fresh.refreshed_at,
+      items,
+      errors: fresh.errors,
+      ignored_count: fresh.ignored_count,
+      judged_keys: fresh.judged_keys ?? previous?.judged_keys,
+    },
     newImportantCount,
   };
 }

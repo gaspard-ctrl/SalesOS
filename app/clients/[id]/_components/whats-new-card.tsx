@@ -399,6 +399,13 @@ export function RefreshReportModal({
                 <Tag>{report.new_activity_count} new activities</Tag>
               )}
             </div>
+            {report.extraction && report.extraction.mode !== "none" && (
+              <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }} title="How the fields and programs were re-read by the AI">
+                {report.extraction.mode === "incremental"
+                  ? `Fields read from what arrived since ${report.extraction.since ? new Date(report.extraction.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "the last refresh"} (incremental)`
+                  : `Whole account re-read${report.extraction.reason ? ` (${report.extraction.reason})` : ""}`}
+              </div>
+            )}
             {report.sources?.slack && <SlackChannelsLine slack={report.sources.slack} onLinkSlack={onLinkSlack} />}
             {!!report.sources?.hubspot?.deals?.length && (
               <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }}>

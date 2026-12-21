@@ -18,20 +18,24 @@ import type {
   NewsItem,
 } from "./types";
 
-// Calcul du health score d'un client (v2). Règles simples sur le contexte
-// HubSpot + Claap déjà chargé, plus le ton des derniers meetings jugé par IA
-// (health-summary.ts, passé en entrée).
+// Calcul du score Relationship d'un client (v3 du 2026-12-11). Règles simples
+// sur le contexte HubSpot + Claap déjà chargé, plus le ton des derniers
+// échanges jugé par IA (health-summary.ts, passé en entrée).
 //
-//   score = clamp(50 + somme des points des 6 signaux, 0, 100)
+//   Relationship = 70 % engagement + 30 % ton des échanges (décision d'Arthur)
+//   engagement = clamp(50 + somme des points des 5 signaux d'échanges, 0, 100)
 //     1. Dernier contact (email / call / meeting HubSpot ou meeting Claap),
 //        seuils selon la phase du compte (lifecycle.ts) ;
 //     2. Meetings Claap sur 90 j ;
 //     3. Activité HubSpot (emails, calls, notes, meetings) sur 30 j ;
 //     4. Interlocuteurs client actifs sur 90 j (participants Claap présents +
 //        expéditeurs d'emails entrants) ;
-//     5. Ton des derniers meetings ;
 //     6. News à risque (leadership, restructuration, M&A d'importance haute, 90 j).
-//   Label : green >= 70, yellow 40..69, red < 40.
+//   ton = note sur 100 du juge IA (5. ; meetings + emails entrants des 90 j).
+//   Pas de ton lisible (aucun échange récent, ou juge en échec) : Relationship
+//   = engagement, le poids du ton n'est pas compté.
+//   Label : green >= 70, yellow 40..69, red < 40. Le health final compose ce
+//   score avec l'usage plateforme (health-compose.ts).
 //
 // Règle de fiabilité : une source illisible ne coûte jamais de points. Les
 // signaux qui en dépendent gardent leurs points positifs (ce qu'on a vu est
@@ -44,6 +48,44 @@ import type {
 
 const DAY = 24 * 60 * 60 * 1000;
 const BASELINE = 50;
+
+// Part du ton des échanges dans Relationship.
+export const RELATIONSHIP_TONE_WEIGHT = 0.3;
+// Bandes de la note de ton selon le label (le modèle donne la note, le code la
+// garde dans la bande pour qu'un "positive" ne vaille jamais moins qu'un
+// "neutral"). Sans note (jugements d'avant le 2026-12-11) : valeur de repli.
+export const TONE_BANDS: Record<HealthTone["label"], [number, number]> = { positive: [70, 100], neutral: [45, 69], negative: [0, 44] };
+const TONE_FALLBACK: Record<HealthTone["label"], number> = { positive: 85, neutral: 60, negative: 20 };
+
+export function toneScore(tone: HealthTone | null | undefined): number | null {
+  if (!tone) return null;
+  const [lo, hi] = TONE_BANDS[tone.label];
+  if (typeof tone.score === "number" && Number.isFinite(tone.score)) return Math.round(Math.max(lo, Math.min(hi, tone.score)));
+  return TONE_FALLBACK[tone.label];
+}
+
+/** Relationship = 70 % engagement + 30 % ton ; ton absent = engagement seul. */
+export function blendRelationship(engagement: number, tone: number | null): number {
+  if (tone === null) return engagement;
+  return Math.round(engagement * (1 - RELATIONSHIP_TONE_WEIGHT) + tone * RELATIONSHIP_TONE_WEIGHT);
+}
+
+/**
+ * Relationship d'un health stocké. Calcul d'avant le 2026-12-11 (ton compté
+ * en points) : recalculé depuis sa décomposition (points des autres signaux +
+ * ton du jugement stocké), pour que la nouvelle règle s'applique sans
+ * attendre le refresh. Sans décomposition : le score tel quel.
+ */
+export function relationshipOf(h: Health): { score: number; parts: NonNullable<Health["relationship_parts"]> | null } {
+  if (h.relationship_parts && typeof h.relationship_score === "number") return { score: h.relationship_score, parts: h.relationship_parts };
+  const breakdown = h.breakdown ?? [];
+  if (breakdown.length === 0) return { score: typeof h.relationship_score === "number" ? h.relationship_score : h.score, parts: null };
+  const base = h.baseline ?? BASELINE;
+  const engagement = Math.max(0, Math.min(100, Math.round(base + breakdown.filter((d) => d.signal !== "tone").reduce((s, d) => s + (d.points ?? 0), 0))));
+  const toneDriver = breakdown.find((d) => d.signal === "tone");
+  const tone = toneDriver?.skipped ? null : toneScore(h.tone);
+  return { score: blendRelationship(engagement, tone), parts: { engagement, tone, tone_weight: RELATIONSHIP_TONE_WEIGHT } };
+}
 const NOREPLY = /no-?reply|notifications?@|mailer-daemon|postmaster/i;
 
 // Silence toléré selon la phase : un compte en onboarding ou en renouvellement
@@ -318,30 +360,28 @@ function buildBreakdown(s: Signals, ctx: ClientEnrichmentContext, phase: Account
     out.push(guard(d, anyDown));
   }
 
-  // 5. Ton des derniers meetings
+  // 5. Ton des échanges : pas de points, 30 % de Relationship (note sur 100).
   {
     const tone = inputs.tone;
-    const rules: HealthRuleTier[] = [
-      { when: "Positive", points: 10 },
-      { when: "Neutral", points: 0 },
-      { when: "Negative", points: -15 },
-    ];
     const k = tone?.meetings.length ?? 0;
+    const e = tone?.emails?.length ?? 0;
     const m = tone?.meetings[0];
+    const read = [k ? `${k === 1 ? "the last meeting" : `the last ${k} meetings`}` : null, e ? `${e} email${e > 1 ? "s" : ""} from the client` : null].filter(Boolean).join(" and ");
+    const ts = toneScore(tone);
     const extra: Partial<HealthDriver> = {
       detail: tone?.reason || null,
       source: m ? { kind: "claap", date: m.date, label: short(m.title) ?? "Claap meeting", url: m.url ?? null } : null,
-      rule_note:
-        k > 0
-          ? `Read by AI from the last ${k === 1 ? "meeting" : `${k} meetings`} of the last 90 days. It judges the client, not our team.`
-          : "Read by AI from the last 3 meetings of the last 90 days.",
+      tone_score: ts,
+      rule_note: `Weighs ${Math.round(RELATIONSHIP_TONE_WEIGHT * 100)}% of Relationship, scored from 0 to 100: positive 70 to 100, neutral 45 to 69, negative 0 to 44. ${
+        read ? `Read by AI from ${read} of the last 90 days.` : "Read by AI from the last 3 meetings and the last 4 client emails of the last 90 days."
+      } It judges the client, not our team.`,
     };
-    if (tone?.label === "positive") out.push(driver("tone", "Positive tone in recent meetings", rules, 0, extra));
-    else if (tone?.label === "negative") out.push(driver("tone", "Concerns raised in recent meetings", rules, 2, extra));
-    else if (tone) out.push(driver("tone", "Neutral tone in recent meetings", rules, 1, extra));
-    else if (inputs.toneError)
-      out.push({ ...driver("tone", "Tone unknown", rules, 1, extra), applied: null, skipped: "Not scored because the AI could not read the meetings" });
-    else out.push({ ...driver("tone", "No recent meeting to read", rules, 1, extra), applied: null });
+    const base = (label: string, impact: HealthDriver["impact"]): HealthDriver => ({ signal: "tone", label, points: 0, impact, rules: [], applied: null, ...extra });
+    if (tone?.label === "positive") out.push(base(`Positive tone in recent exchanges (${ts}/100)`, "positive"));
+    else if (tone?.label === "negative") out.push(base(`Concerns raised in recent exchanges (${ts}/100)`, "negative"));
+    else if (tone) out.push(base(`Neutral tone in recent exchanges (${ts}/100)`, "neutral"));
+    else if (inputs.toneError) out.push({ ...base("Tone unknown", "neutral"), tone_score: null, skipped: "Not scored because the AI could not read the exchanges" });
+    else out.push({ ...base("No recent exchange to read", "neutral"), tone_score: null });
   }
 
   // 6. News à risque sur 90 j
@@ -391,12 +431,15 @@ export function computeHealth(ctx: ClientEnrichmentContext, previousScore: numbe
   });
   const breakdown = buildBreakdown(signals, ctx, phase, inputs, now);
   const total = BASELINE + breakdown.reduce((sum, d) => sum + (d.points ?? 0), 0);
-  const score = Math.max(0, Math.min(100, Math.round(total)));
+  const engagement = Math.max(0, Math.min(100, Math.round(total)));
+  const tone = inputs.toneError ? null : toneScore(inputs.tone);
+  const score = blendRelationship(engagement, tone);
   const label = labelFromScore(score);
 
   // Chips de la carte : ce qui a bougé le score, du plus au moins impactant.
+  // Le ton (sans points) y figure quand il n'est pas neutre.
   const driversDetail = breakdown
-    .filter((d) => (d.points ?? 0) !== 0)
+    .filter((d) => (d.points ?? 0) !== 0 || (d.signal === "tone" && d.impact !== "neutral"))
     .sort((a, b) => Math.abs(b.points ?? 0) - Math.abs(a.points ?? 0));
 
   const dataGaps = [
@@ -415,7 +458,9 @@ export function computeHealth(ctx: ClientEnrichmentContext, previousScore: numbe
   return {
     score,
     label,
-    drivers: driversDetail.map((d) => `${d.label} (${signed(d.points ?? 0)})`),
+    relationship_score: score,
+    relationship_parts: { engagement, tone, tone_weight: RELATIONSHIP_TONE_WEIGHT },
+    drivers: driversDetail.map((d) => (d.signal === "tone" ? `${d.label}, ${Math.round(RELATIONSHIP_TONE_WEIGHT * 100)}% of the score` : `${d.label} (${signed(d.points ?? 0)})`)),
     drivers_detail: driversDetail,
     breakdown,
     baseline: BASELINE,

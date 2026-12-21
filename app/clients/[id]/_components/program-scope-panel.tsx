@@ -22,6 +22,8 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { DetailsToggle, FieldDisplay } from "./field-display";
 import { Card, CardHeader, Tag, TAG_TONES, relativeDays, type TagTone } from "./ui";
+import { useClientAdoption } from "./adoption-client";
+import type { AdoptionProgram } from "@/lib/clients/adoption-types";
 
 // Knowledge > Program scope : les programmes du compte (un par programme, cf.
 // lib/clients/programs.ts). En haut, un kanban par statut (drag-and-drop pour
@@ -308,18 +310,47 @@ function StatusSelect({ value, onChange, disabled }: { value: ProgramStatus | nu
   );
 }
 
+// Usage plateforme d'un programme (maquette C validée) : somme des programmes
+// plateforme reliés à ce programme (éditions successives). Affiché seulement
+// quand l'usage est visible et que le compte a des programmes plateforme.
+function PlatformUsageLine({ linked, hasPlatformPrograms }: { linked: AdoptionProgram[]; hasPlatformPrograms: boolean }) {
+  if (!hasPlatformPrograms) return null;
+  if (linked.length === 0) {
+    return <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }}>Platform usage: no platform program linked (Usage tab, Programs on the platform).</div>;
+  }
+  const enrolled = linked.reduce((a, x) => a + (x.usage?.enrolled ?? 0), 0);
+  const started = linked.reduce((a, x) => a + (x.usage?.started ?? 0), 0);
+  const sessions = linked.reduce((a, x) => a + (x.usage?.avg_sessions_per_started ?? 0) * (x.usage?.started ?? 0), 0);
+  const rate = enrolled ? Math.round((started / enrolled) * 100) : null;
+  return (
+    <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, color: COLORS.ink1 }}>
+      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: COLORS.ink3 }}>Platform</span>
+      <span style={{ fontVariantNumeric: "tabular-nums" }}>
+        <b>{enrolled}</b> enrolled · <b>{started}</b> started{rate !== null ? ` (${rate}%)` : ""}
+        {started ? ` · ${(sessions / started).toFixed(1)} sessions per user` : ""}
+      </span>
+      <span style={{ fontSize: 11.5, color: COLORS.ink3 }} title={linked.map((x) => x.name ?? `#${x.program_id}`).join(", ")}>
+        from {linked.length} platform program{linked.length > 1 ? "s" : ""}, all time
+      </span>
+    </div>
+  );
+}
+
 function ProgramCard({
   client,
   program,
   status,
   onStatus,
   onUpdated,
+  platform,
 }: {
   client: ClientRow;
   program: ClientProgram;
   status: ProgramStatus | null;
   onStatus: (s: ProgramStatus) => void;
   onUpdated: () => void;
+  // Programmes plateforme du compte (usage visible), null sinon.
+  platform: AdoptionProgram[] | null;
 }) {
   const { toast } = useToast();
   const active = status !== "turned_off";
@@ -473,6 +504,12 @@ function ProgramCard({
       {program.aliases.length > 0 && (
         <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }}>Also known as: {program.aliases.join(", ")}</div>
       )}
+      {platform && (
+        <PlatformUsageLine
+          linked={platform.filter((x) => x.client_program_id === program.id && x.launched && !x.is_archived)}
+          hasPlatformPrograms={platform.some((x) => x.launched && !x.is_archived)}
+        />
+      )}
 
       {open && (
         <div style={{ marginTop: 10 }}>
@@ -517,6 +554,8 @@ export function ProgramScopePanel({
   refreshing?: boolean;
 }) {
   const { toast } = useToast();
+  const { data: usageView } = useClientAdoption(client.id);
+  const platform = usageView?.visible ? usageView.adoption?.programs ?? null : null;
   // Statuts déplacés, affichés tout de suite en attendant la fiche relue.
   const [moved, setMoved] = useState<Record<string, ProgramStatus>>({});
   const [adding, setAdding] = useState<string | null>(null);
@@ -653,6 +692,7 @@ export function ProgramScopePanel({
                     status={statusOf(p)}
                     onStatus={(s) => void move(p, s)}
                     onUpdated={onUpdated}
+                    platform={platform}
                   />
                 ))}
               </div>

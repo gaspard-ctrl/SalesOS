@@ -25,6 +25,7 @@ import {
   type ProgramFieldKey,
   type ProgramScopeFields,
 } from "./types";
+import { INCREMENTAL_PROGRAMS_NOTE } from "./refresh-delta";
 
 // Programmes d'un compte (Knowledge > Program scope) : détection IA à partir
 // des échanges, puis fusion avec ceux déjà sur la fiche.
@@ -451,11 +452,16 @@ export async function detectClientPrograms(opts: {
   userId: string | null;
   label: string;
   refresh?: boolean;
+  // Refresh incrémental (refresh-delta.ts) : le contexte ne contient que les
+  // nouveaux échanges, l'IA ne renvoie que les programmes qu'ils concernent.
+  incremental?: boolean;
 }): Promise<DetectedProgram[]> {
   const client = anthropicClient({ timeout: 600_000 });
-  const refreshNote = opts.refresh
-    ? "\n\nCONTEXTE REFRESH : le compte est client depuis un moment, le contexte contient aussi les échanges post-signature. Quand deux sources se contredisent, la plus RÉCENTE prime."
-    : "";
+  const refreshNote = opts.incremental
+    ? INCREMENTAL_PROGRAMS_NOTE
+    : opts.refresh
+      ? "\n\nCONTEXTE REFRESH : le compte est client depuis un moment, le contexte contient aussi les échanges post-signature. Quand deux sources se contredisent, la plus RÉCENTE prime."
+      : "";
   const msg = await withAnthropicRetry(
     () =>
       client.messages.create(withForcedTool({

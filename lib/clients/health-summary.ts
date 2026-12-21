@@ -13,7 +13,7 @@ import {
   type ClientExchange,
   type ExchangeFacts,
 } from "./exchanges";
-import { driverWithoutDays, meetingLink } from "./health";
+import { TONE_BANDS, driverWithoutDays, meetingLink } from "./health";
 import type { Health, HealthTone } from "./types";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "../models/compat";
@@ -200,15 +200,20 @@ ${NO_EM_DASH_RULE}`;
   }
 }
 
-// ── Ton des derniers meetings (signal 5 du health) ─────────────────────────
+// ── Ton des échanges (30 % de Relationship depuis le 2026-12-11) ───────────
 // Lit les 3 derniers meetings Claap des 90 derniers jours (recap, sinon extrait
-// de transcript) et classe le ton du client : positive / neutral / negative,
-// avec une phrase de justification affichée dans le popup du score.
-// null = aucun meeting récent à lire (pas une erreur). Throw = échec : l'appelant
-// passe toneError, le signal n'est pas noté et la carte le signale.
+// de transcript) et les 4 derniers emails entrants du client (HubSpot), et
+// classe le ton du client : positive / neutral / negative, avec une note sur
+// 100 dans la bande du label et une phrase de justification affichée dans le
+// détail du score.
+// null = aucun échange récent à lire (pas une erreur). Throw = échec : l'appelant
+// passe toneError, le ton n'est pas noté et la carte le signale.
 
 const TONE_DAYS = 90;
 const TONE_MAX_MEETINGS = 3;
+const TONE_MAX_EMAILS = 4;
+const OWN_DOMAIN = /@coachello\./i;
+const NOREPLY = /no-?reply|notifications?@|mailer-daemon|postmaster/i;
 
 const TONE_TOOL = {
   name: "meeting_tone",
@@ -222,19 +227,29 @@ const TONE_TOOL = {
         description:
           "positive : client satisfait, engagé, projette la suite. negative : insatisfaction, frustration, doute sur la valeur, gel ou baisse de budget, sponsor qui part, menace de ne pas renouveler. neutral : opérationnel sans signal net, ou signaux mixtes.",
       },
+      score: {
+        type: "integer",
+        description:
+          "Note du ton de 0 à 100, cohérente avec le label. positive : 70 à 100 (100 = enthousiaste, parle d'étendre le programme). neutral : 45 à 69 (69 = plutôt content mais sans signal fort, 45 = mitigé). negative : 0 à 44 (44 = une préoccupation sérieuse, 0 = menace claire de ne pas renouveler).",
+      },
       reason: {
         type: "string",
         description:
           "UNE phrase en anglais (max 30 mots) qui cite le signal concret le plus parlant (ce que le client a dit ou fait). Pas de guillemets.",
       },
     },
-    required: ["label", "reason"],
+    required: ["label", "score", "reason"],
   },
 };
+
+// `previous` (refresh) : jugement stocké, rendu tel quel, sans appel IA, quand
+// tous les échanges à lire l'ont déjà été.
+const emailKey = (date: string | null | undefined, subject: string | null | undefined) => `${date ?? ""}|${subject ?? ""}`;
 
 export async function judgeRecentTone(
   ctx: ClientEnrichmentContext,
   userId: string | null = null,
+  previous: HealthTone | null = null,
 ): Promise<HealthTone | null> {
   const now = Date.now();
   const recent = (ctx.meetings ?? [])
@@ -244,7 +259,29 @@ export async function judgeRecentTone(
     .sort((a, b) => b.t - a.t)
     .slice(0, TONE_MAX_MEETINGS)
     .map((r) => r.m);
-  if (recent.length === 0) return null;
+  // Emails entrants du client (pas les nôtres, pas les notifications).
+  const emails = (ctx.deal?.engagements ?? [])
+    .map((e) => ({ e, t: e.date ? new Date(e.date).getTime() : NaN }))
+    .filter(
+      (r) =>
+        r.e.type === "email" &&
+        r.e.direction === "in" &&
+        Number.isFinite(r.t) &&
+        r.t <= now &&
+        now - r.t <= TONE_DAYS * 86_400_000 &&
+        !!r.e.body?.trim() &&
+        !(r.e.from_email && (OWN_DOMAIN.test(r.e.from_email) || NOREPLY.test(r.e.from_email))),
+    )
+    .sort((a, b) => b.t - a.t)
+    .slice(0, TONE_MAX_EMAILS)
+    .map((r) => r.e);
+  if (recent.length === 0 && emails.length === 0) return null;
+  // Un jugement sans note date d'avant la note sur 100 : refait une fois.
+  if (previous && typeof previous.score === "number") {
+    const readMeetings = new Set(previous.meetings.map((m) => m.recording_id));
+    const readEmails = new Set((previous.emails ?? []).map((e) => emailKey(e.date, e.subject)));
+    if (recent.every((m) => readMeetings.has(m.recording_id)) && emails.every((e) => readEmails.has(emailKey(e.date, e.title)))) return previous;
+  }
   if (!process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY missing");
 
   const model = await getModelPreference("clients", TONE_MODEL);
@@ -254,13 +291,16 @@ export async function judgeRecentTone(
       const body = m.meeting_recap_summary
         ? m.meeting_recap_summary.slice(0, 1500)
         : `(extrait de transcript) ${m.transcript_text?.slice(-4000) ?? ""}`;
-      return `### ${date} - ${m.meeting_title ?? "Meeting"}\n${body}`;
+      return `### Meeting ${date} - ${m.meeting_title ?? "Meeting"}\n${body}`;
     })
     .join("\n\n");
+  const emailBlock = emails
+    .map((e) => `### Email du client ${e.date?.slice(0, 10) ?? "?"} - ${e.title ?? "(sans objet)"}\n${e.body.slice(0, 800)}`)
+    .join("\n\n");
 
-  const prompt = `Tu évalues le ton d'un client Coachello (programme de coaching déjà signé) dans ses derniers meetings avec nous. Juge le CLIENT, pas l'équipe Coachello. Le plus récent compte le plus.
+  const prompt = `Tu évalues le ton d'un client Coachello (programme de coaching déjà signé) dans ses derniers échanges avec nous (meetings, puis emails qu'il nous a envoyés). Juge le CLIENT, pas l'équipe Coachello. Le plus récent compte le plus ; un meeting pèse plus qu'un email court ou purement logistique.
 
-${block}
+${[block, emailBlock].filter(Boolean).join("\n\n")}
 
 ${NO_EM_DASH_RULE}`;
 
@@ -278,14 +318,19 @@ ${NO_EM_DASH_RULE}`;
   logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_health_tone");
 
   const toolBlock = msg.content.find((b) => b.type === "tool_use");
-  const input = toolBlock && "input" in toolBlock ? (toolBlock.input as { label?: unknown; reason?: unknown }) : null;
+  const input = toolBlock && "input" in toolBlock ? (toolBlock.input as { label?: unknown; score?: unknown; reason?: unknown }) : null;
   const label = input?.label;
   if (label !== "positive" && label !== "neutral" && label !== "negative") {
     throw new Error("Tone judge returned no usable label");
   }
+  const [lo, hi] = TONE_BANDS[label];
+  const raw = Number(input?.score);
+  const score = Number.isFinite(raw) ? Math.round(Math.max(lo, Math.min(hi, raw))) : null;
   return {
     label,
+    score,
     reason: stripEmDashes(typeof input?.reason === "string" ? input.reason.trim() : ""),
+    emails: emails.length ? emails.map((e) => ({ date: e.date, subject: e.title })) : undefined,
     meetings: recent.map((m) => ({
       recording_id: m.recording_id,
       title: m.meeting_title,

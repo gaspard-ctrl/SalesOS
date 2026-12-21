@@ -1,4 +1,5 @@
 import { db } from "../db";
+import { ensureClientLogo } from "./logos";
 import { fetchDealContext } from "../hubspot";
 import { getClientBilling } from "./billing-link";
 import { contextDealIds, loadClaapMeetingsForDeals } from "./context";
@@ -83,6 +84,7 @@ export async function prepareMeetingConfirmation(clientId: string): Promise<Prep
       })
       .eq("id", clientId);
     if (updErr) throw new Error(`update failed: ${updErr.message}`);
+    await ensureClientLogo(clientId);
 
     // DM Slack à l'AE (best-effort, idempotent). Un échec Slack ne fait pas
     // échouer la préparation : le client est quand même en attente, visible sur

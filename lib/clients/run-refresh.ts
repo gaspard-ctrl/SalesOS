@@ -17,9 +17,22 @@ import { getModelPreference } from "../models/get-model-preference";
 import { NO_EM_DASH_RULE } from "@/lib/no-em-dash";
 import { parseClientFieldsFromClaude } from "./parse-output";
 import { mergeExtractedFields } from "./merge-fields";
-import { fetchClientNews, mergeNewsHistory } from "./news";
+import { fetchClientNews, mergeNewsHistory, rememberJudged, splitUnseenNews } from "./news";
 import { rankClientNews } from "./rank-news";
 import { computeHealth, computeInsights } from "./health";
+import { composeHealth } from "./health-compose";
+import {
+  INCREMENTAL_FIELDS_ADDENDUM,
+  buildDeltaContext,
+  fullReadDue,
+  isTriggeringEngagement,
+  mergeIncrementalLists,
+  renderDeltaPrompt,
+  renderIncrementalFieldsPrompt,
+} from "./refresh-delta";
+import { getCutoverSetting } from "../hubspot/cutover";
+import type { ClientAdoption } from "./adoption-types";
+import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
@@ -30,6 +43,7 @@ import { fetchHubspotDealFields } from "./hubspot-fields";
 import { fetchClientSlackActivity, type ClientSlackActivity } from "./slack-context";
 import { assignProgramIds, detectClientPrograms, loadLatestPrograms, mergePrograms, programChangesTouchBrief, type DetectedProgram } from "./programs";
 import { summarizePrograms } from "./program-summary";
+import { getMissingHubspotFields } from "./types";
 import type {
   AccountCompany,
   ClientFields,
@@ -38,6 +52,9 @@ import type {
   CoachBrief,
   ConfirmedRecording,
   DealRecap,
+  Health,
+  HealthSnapshot,
+  HubspotFieldSuggestions,
   Insights,
   MergedClient,
   News,
@@ -61,14 +78,20 @@ import { withForcedTool } from "../models/compat";
 //     l'app CoachelloHQ est membre) + #12-everything-clients + mentions
 //     ailleurs (slack-context.ts) ;
 //   - News : Tavily + Google News, triées "important pour le compte".
-// S'il y a du nouveau, ré-extrait TOUS les fields et fusionne (merge-fields.ts :
-// une édition manuelle n'est remplacée que par une source plus récente), et
-// redétecte les programmes en parallèle (programs.ts, même règle de fusion).
+// Règle (décision d'Arthur du 2026-12-21) : l'IA ne lit que ce qui est nouveau,
+// et rien de nouveau = AUCUN appel IA. Le report liste les étapes lancées
+// (ai_steps). S'il y a du nouveau, les fields sont extraits des seules
+// nouveautés (refresh-delta.ts) et fusionnés (merge-fields.ts : une édition
+// manuelle n'est remplacée que par une source plus récente), et les programmes
+// redétectés en parallèle (programs.ts, même règle de fusion).
 // Les programmes jamais détectés (programs_detected_at null) le sont même sans
 // activité nouvelle, comme sur demande (detectPrograms, bouton "Detect programs").
-// Recalcule toujours health, Next actions, news ; régénère le coach brief si le
-// périmètre a changé (sauf retouche manuelle) et les suggestions HubSpot ;
-// resynchronise le billing (sauf en cron, où il est synchronisé en lot).
+// Toujours : relecture des sources (HubSpot, Claap, Slack, news) et calcul du
+// health, par règles, sans IA. Seulement s'il y a lieu : ton (un échange pas
+// encore lu), tri des news (articles jamais jugés), Next actions et phrase du
+// score (nouveauté, ou statut / phase / next step HubSpot changé), coach brief
+// si le périmètre a changé (sauf retouche manuelle), suggestions HubSpot.
+// Resynchronise le billing (sauf en cron, où il est synchronisé en lot).
 // Ne régénère pas le deal recap (histoire de la signature), sauf son pain quand
 // il manque (recaps d'avant le 2026-10-29) : seul ce champ est ajouté. Ne touche
 // jamais enrichment_status.
@@ -94,8 +117,8 @@ type ClientRefreshRow = {
   closedwon_at: string | null;
   enrichment_status: string;
   fields_json: Partial<ClientFields> | null;
-  health: { score?: number } | null;
-  health_history: unknown[] | null;
+  health: Partial<Health> | null;
+  health_history: HealthSnapshot[] | null;
   insights: Insights | null;
   news: News | null;
   last_enriched_at: string | null;
@@ -130,6 +153,12 @@ type ClientRefreshRow = {
   // Idem, migration clients_slack_channels.sql.
   slack_channels?: ClientSlackChannel[] | null;
   declined_slack_channel_ids?: string[] | null;
+  // Idem, migration platform_adoption.sql.
+  adoption?: ClientAdoption | null;
+  // Idem, migration clients_incremental_refresh.sql (refresh incrémental).
+  fields_extracted_at?: string | null;
+  full_extracted_at?: string | null;
+  hubspot_field_suggestions?: HubspotFieldSuggestions | null;
 };
 
 // Sections dont un changement rend le coach brief obsolète (les programmes :
@@ -139,6 +168,9 @@ const BRIEF_SENSITIVE: Array<{ section: string; key?: string }> = [
   { section: "general_info", key: "langues_requises" },
   { section: "general_info", key: "zones_geographiques" },
 ];
+
+// Écart de score à partir duquel la phrase du health est réécrite sans nouveauté.
+const SUMMARY_SCORE_DRIFT = 5;
 
 function after(iso: string | null | undefined, sinceTs: number | null): boolean {
   if (!iso) return false;
@@ -191,9 +223,11 @@ export async function runClientRefresh(
       aiErrors.push({ part, error });
     };
     // Extraction ratée au passage précédent : à refaire, y compris pour un
-    // meeting retiré entre-temps (ses fields doivent se vider).
+    // meeting retiré entre-temps (ses fields doivent se vider). Un retrait impose
+    // une lecture complète : une lecture incrémentale ratée n'en cachait aucun.
     const pendingExtraction = !!row.last_refresh_report?.pending_extraction;
-    if (pendingExtraction && removedIds.size === 0) removedIds = new Set(declinedIds);
+    const failedReadMode = pendingExtraction ? row.last_refresh_report?.extraction?.mode : undefined;
+    if (pendingExtraction && failedReadMode !== "incremental" && removedIds.size === 0) removedIds = new Set(declinedIds);
 
     // ── Nouveaux meetings Claap : retenus automatiquement ─────────────────────
     // "Connu" = indexé sous ce deal ou un de ses deals liés (deal Customer
@@ -242,7 +276,7 @@ export async function runClientRefresh(
       ...declinedIds,
     ]);
     let claapError: string | null = null;
-    const newCandidates = await discoverClaapMeetingCandidates(dealForDiscovery, knownIds).catch((e) => {
+    const newCandidates = await discoverClaapMeetingCandidates(dealForDiscovery, knownIds, accountCompanies.map((c) => c.domain)).catch((e) => {
       claapError = e instanceof Error ? e.message : String(e);
       console.warn(`[clients/refresh/${clientId}] new-meeting discovery failed:`, claapError);
       return [];
@@ -260,6 +294,7 @@ export async function runClientRefresh(
     const ctx = await loadClientContext(row.hubspot_deal_id, {
       excludeRecordingIds: declinedIds.length > 0 ? declinedIds : undefined,
       accountCompanyIds: accountCompanies.map((c) => c.id),
+      accountDomains: accountCompanies.map((c) => c.domain),
       extraDealIds: mergedDealIds,
     });
     const companyName = ctx.deal?.company?.name ?? ctx.deal?.name ?? row.company_name ?? "";
@@ -273,7 +308,9 @@ export async function runClientRefresh(
     const [slack, dealFields] = await Promise.all([
       fetchClientSlackActivity({
         companyName,
-        lastReadAt: row.last_refreshed_at,
+        // Refresh incrémental : la fenêtre part de la dernière extraction (un
+        // message arrivé une semaine sans extraction est lu à la suivante).
+        lastReadAt: row.fields_extracted_at && row.last_refreshed_at && row.fields_extracted_at < row.last_refreshed_at ? row.fields_extracted_at : row.last_refreshed_at,
         // undefined sans la migration clients_slack_channels.sql : canaux lus, pas reliés.
         linked: row.slack_channels === undefined ? undefined : (row.slack_channels ?? []),
         declinedIds: row.declined_slack_channel_ids ?? [],
@@ -294,14 +331,22 @@ export async function runClientRefresh(
     const newlyDiscoveredCount = ctx.meetings.filter((m) => m.is_discovered && !priorDiscoveredIds.has(m.recording_id)).length;
     const newClaap = ctx.meetings.filter((m) => after(m.meeting_started_at, sinceTs)).length;
     const claapNew = Math.max(newClaap, newlyDiscoveredCount);
-    const hubspotNew = (ctx.deal?.engagements ?? []).filter((e) => after(e.date, sinceTs)).length;
+    // Déclencheur (levier L4, décision d'Arthur du 2026-12-11) : emails
+    // entrants, appels et meetings HubSpot. Un email sortant ou une note
+    // interne ne relance plus l'extraction (ils sont lus avec la prochaine).
+    const hubspotNew = (ctx.deal?.engagements ?? []).filter((e) => after(e.date, sinceTs) && isTriggeringEngagement(e)).length;
     // Un canal relié depuis le dernier passage n'a jamais été lu : tout son
     // historique compte comme nouveau (sinon les fields ne seraient pas relus).
     const firstReadChannels = new Set(slack.firstRead);
     const slackNew = slack.messages.filter((m) => after(m.date, sinceTs) || firstReadChannels.has(m.channel)).length;
     const newActivityCount = claapNew + hubspotNew + slackNew;
 
-    const prevScore = row.health && typeof row.health.score === "number" ? row.health.score : null;
+    // Score du dernier refresh : l'historique d'abord, car la collecte d'usage du
+    // lundi a pu recomposer row.health une heure plus tôt (sinon le "avant /
+    // après" du report cacherait l'effet de l'usage).
+    const lastSnapshot = Array.isArray(row.health_history) ? row.health_history[row.health_history.length - 1] : null;
+    const prevScore = typeof lastSnapshot?.score === "number" ? lastSnapshot.score : typeof row.health?.score === "number" ? row.health.score : null;
+    const aiSteps: string[] = [];
     const updatePayload: Record<string, unknown> = {};
     let changedFields: RefreshReport["changed_fields"] = [];
 
@@ -341,23 +386,65 @@ export async function runClientRefresh(
     // les fields qu'il appuyait doivent être relus sans lui. Une fusion aussi.
     // Programmes : mêmes déclencheurs, plus "jamais détectés" et la demande
     // explicite. Ignorés tant que la migration clients_programs.sql manque.
-    const needFields = newActivityCount > 0 || addedCompanies.length > 0 || removedIds.size > 0 || !!opts?.reextract || pendingExtraction;
+    // ── Lecture complète ou incrémentale (levier L1) ───────────────────────
+    // Incrémentale seulement si le réglage le permet, que la migration est là
+    // et que la fiche a déjà une extraction datée ; complète pour tout ce qui
+    // change ce qui doit être relu (company ajoutée, meeting retiré, fusion,
+    // "Detect programs", programmes jamais détectés) et une fois par trimestre.
+    const refreshMode = await getCutoverSetting("client_refresh_mode").catch(() => "full" as const);
     const programsSupported = row.programs !== undefined;
     // Jamais détectés par l'IA (même si un programme a été ajouté à la main).
     const neverDetected = !row.programs_detected_at;
+    const incrementalColumns = row.fields_extracted_at !== undefined;
+    // Fiche jamais passée par le refresh incrémental : l'ancien refresh relisait
+    // tout le compte à chaque nouveauté, son dernier passage vaut donc lecture
+    // complète. Sans ce repli, le premier lundi relirait toutes les fiches en entier.
+    const extractedAt = row.fields_extracted_at ?? since;
+    const fullExtractedAt = row.full_extracted_at ?? since;
+    const quarterlyDue = incrementalColumns && fullReadDue(clientId, fullExtractedAt);
+    const forceFullReason =
+      addedCompanies.length > 0 ? "new company on the account"
+      : removedIds.size > 0 ? "meeting removed"
+      : opts?.reextract ? "accounts merged"
+      : opts?.detectPrograms ? "Detect programs"
+      : failedReadMode === "full" ? "previous full read failed"
+      : programsSupported && neverDetected ? "programs never detected"
+      : null;
+    // Une extraction ratée au passage précédent compte aussi : ses nouveautés
+    // n'ont jamais été lues.
+    const triggered = newActivityCount > 0 || addedCompanies.length > 0 || removedIds.size > 0 || !!opts?.reextract || pendingExtraction;
+    // La relecture trimestrielle (filet) attend elle aussi une nouveauté :
+    // relire les mêmes échanges n'apprendrait rien.
+    const needFields = triggered;
     const needPrograms = programsSupported && (needFields || neverDetected || !!opts?.detectPrograms);
+    const canIncrement = refreshMode === "incremental" && incrementalColumns && !!extractedAt && !!fullExtractedAt;
+    const fullRead = !canIncrement || quarterlyDue || !!forceFullReason;
+    const extractionReason = !needFields && !needPrograms
+      ? null
+      : refreshMode === "full" ? "setting client_refresh_mode = full"
+      : !incrementalColumns ? "migration clients_incremental_refresh.sql not applied"
+      : forceFullReason ?? (quarterlyDue ? "quarterly full re-read" : !canIncrement ? "first extraction since the incremental refresh" : null);
+    const deltaSince = fullRead ? null : extractedAt;
+    const newRecordingIds = new Set<string>([
+      ...autoConfirmed.map((m) => m.recording_id),
+      ...ctx.meetings.filter((m) => m.is_discovered && !priorDiscoveredIds.has(m.recording_id)).map((m) => m.recording_id),
+    ]);
+    const delta = deltaSince ? buildDeltaContext(ctx, deltaSince, { newRecordingIds, firstReadChannels }) : null;
     const contextPrompt = needFields || needPrograms ? renderClientContextForPrompt(ctx) : null;
+    // Prompts envoyés : complets (lecture complète) ou réduits aux nouveautés.
+    const fieldsPrompt = !needFields ? null : delta && deltaSince ? renderIncrementalFieldsPrompt(row.fields_json ?? {}, delta.ctx, deltaSince) : contextPrompt;
+    const programsPrompt = !needPrograms ? null : delta && deltaSince ? renderDeltaPrompt(delta.ctx, deltaSince) : contextPrompt;
 
     const fieldsTask = async () => {
-      if (!contextPrompt || !needFields) return;
+      if (!fieldsPrompt || !needFields) return;
       const client = anthropicClient({ timeout: 600_000 });
       const msg = await withAnthropicRetry(
         () =>
           client.messages.create(withForcedTool({
             model: clientsModel,
             max_tokens: 10000,
-            system: `${CLIENT_EXTRACTION_SYSTEM_PROMPT}\n\n${CLIENT_REFRESH_PROMPT_ADDENDUM}\n\n${NO_EM_DASH_RULE}`,
-            messages: [{ role: "user", content: contextPrompt }],
+            system: `${CLIENT_EXTRACTION_SYSTEM_PROMPT}\n\n${CLIENT_REFRESH_PROMPT_ADDENDUM}${delta ? `\n\n${INCREMENTAL_FIELDS_ADDENDUM}` : ""}\n\n${NO_EM_DASH_RULE}`,
+            messages: [{ role: "user", content: fieldsPrompt }],
             tools: [CLIENT_FIELDS_TOOL],
           }, "client_fields")),
         { label: `clients/refresh/${clientId}` },
@@ -366,7 +453,9 @@ export async function runClientRefresh(
 
       const toolBlock = msg.content.find((b) => b.type === "tool_use");
       if (toolBlock && "input" in toolBlock) {
-        const parsed = parseClientFieldsFromClaude(toolBlock.input);
+        const raw = parseClientFieldsFromClaude(toolBlock.input);
+        // Incrémental : une liste renvoyée complète celle de la fiche au lieu de la remplacer.
+        const parsed = delta ? mergeIncrementalLists(row.fields_json ?? {}, raw) : raw;
         const { merged, changed } = mergeExtractedFields(row.fields_json ?? {}, parsed, { purgeRecordingIds: removedIds });
         changedFields = changed;
         if (changed.length > 0) updatePayload.fields_json = merged;
@@ -376,10 +465,11 @@ export async function runClientRefresh(
     // Détection des programmes, best-effort : un échec est signalé en note, le
     // reste du refresh continue avec les programmes déjà sur la fiche.
     const programsTask = async (): Promise<DetectedProgram[] | null> => {
-      if (!contextPrompt || !needPrograms) return null;
+      if (!programsPrompt || !needPrograms) return null;
       try {
         const detected = await detectClientPrograms({
-          contextPrompt,
+          contextPrompt: programsPrompt,
+          incremental: !!delta,
           prompt: {
             existing: row.programs ?? [],
             declined: row.declined_program_names ?? [],
@@ -399,6 +489,8 @@ export async function runClientRefresh(
       }
     };
 
+    if (needFields) aiSteps.push("fields");
+    if (needPrograms) aiSteps.push("programs");
     // Une extraction ratée n'arrête plus le refresh : le score se calcule sans
     // IA, il doit rester à jour même quand elle est indisponible. Les nouveautés
     // restent "à lire" (pending_extraction).
@@ -434,9 +526,18 @@ export async function runClientRefresh(
     }
 
     // ── En parallèle : news, billing, suggestions HubSpot, coach brief ────────
+    // Coach brief (levier L2) : refait seulement quand le cadrage change
+    // vraiment (champ sensible changé, programme ajouté, type, population,
+    // sessions, dates ou statut changés). Les reformulations ne comptent plus
+    // comme des changements (merge-fields.ts), et le refresh incrémental n'en
+    // produit plus.
     const briefOutdated =
       changedFields.some((c) => BRIEF_SENSITIVE.some((b) => b.section === c.section && (!b.key || b.key === c.key))) ||
-      programChangesTouchBrief(programChanges);
+      programChangesTouchBrief(programChanges) ||
+      programChanges.some((c) => c.key === "status") ||
+      // Raté au passage précédent : les changements qui le demandaient sont déjà
+      // sur la fiche, ils ne se reverront pas.
+      !!row.last_refresh_report?.ai_errors?.some((x) => x.part === "Coach brief");
     const briefEditedByHand =
       !!row.coach_brief_edited_at &&
       (!row.coach_brief_generated_at || row.coach_brief_edited_at > row.coach_brief_generated_at);
@@ -449,11 +550,27 @@ export async function runClientRefresh(
       trigger === "cron" || opts?.skipBilling
         ? Promise.resolve(null)
         : getClientBilling(row, companyName).catch(() => null);
-    const suggestionsPromise = contextPrompt && needFields
-      ? generateHubspotSuggestions(row.hubspot_deal_id, contextPrompt, userId).catch((e) => {
-          console.warn(`[clients/refresh/${clientId}] hubspot suggestions failed:`, e instanceof Error ? e.message : e);
-          return null;
-        })
+    // Suggestions HubSpot (levier L3) : seulement après un nouveau meeting ou
+    // un email entrant (ou une relecture complète), et sur les nouveautés en
+    // incrémental ; fusionnées avec les suggestions déjà faites (une suggestion
+    // reste tant que son champ HubSpot est vide). Sans champ vide sur le deal,
+    // la fonction ne fait aucun appel IA.
+    const incomingNew = (ctx.deal?.engagements ?? []).some((e) => after(e.date, sinceTs) && e.type === "email" && e.direction === "in");
+    const suggestionsWanted = needFields && (claapNew > 0 || incomingNew || fullRead);
+    const suggestionsPrompt = !suggestionsWanted ? null : delta && deltaSince ? renderDeltaPrompt(delta.ctx, deltaSince) : contextPrompt;
+    const suggestionsPromise = suggestionsPrompt
+      ? generateHubspotSuggestions(row.hubspot_deal_id, suggestionsPrompt, userId)
+          .then((res) => {
+            if (!delta) return res;
+            const missingNow = new Set(getMissingHubspotFields(res.dealFields ?? {}).map((f) => f.property));
+            const byProp = new Map((row.hubspot_field_suggestions?.fields ?? []).filter((x) => missingNow.has(x.property)).map((x) => [x.property, x]));
+            for (const x of res.suggestions.fields) byProp.set(x.property, x);
+            return { ...res, suggestions: { ...res.suggestions, fields: [...byProp.values()] } };
+          })
+          .catch((e) => {
+            console.warn(`[clients/refresh/${clientId}] hubspot suggestions failed:`, e instanceof Error ? e.message : e);
+            return null;
+          })
       : Promise.resolve(null);
     const briefPromise =
       briefOutdated && !briefEditedByHand
@@ -467,8 +584,10 @@ export async function runClientRefresh(
     }
     // Recap d'avant le pain : on le génère avec le prompt du recap et on n'en
     // garde que le pain, le reste du recap (et ses retouches) ne bouge pas.
+    // Seulement avec du nouveau : sinon un recap où rien n'est trouvé relirait
+    // tout le compte chaque lundi.
     const painPromise =
-      row.deal_recap && !row.deal_recap.pain
+      triggered && row.deal_recap && !row.deal_recap.pain
         ? generateDealRecap(ctx, userId, dealFields)
             .then((r) => r?.pain ?? null)
             .catch((e) => {
@@ -479,7 +598,10 @@ export async function runClientRefresh(
 
     // Ton des derniers meetings (signal du health). Un échec n'arrête rien :
     // le signal n'est pas noté et la carte le signale.
-    const tonePromise = judgeRecentTone(ctx, userId).then(
+    // Rejugé seulement si un échange n'a pas encore été lu, ou si un meeting lu
+    // vient d'être retiré.
+    const previousTone = removedIds.size > 0 ? null : row.health?.tone ?? null;
+    const tonePromise = judgeRecentTone(ctx, userId, previousTone).then(
       (tone) => ({ tone, error: null as string | null }),
       (e) => {
         console.warn(`[clients/refresh/${clientId}] tone judge failed:`, e instanceof Error ? e.message : e);
@@ -495,6 +617,10 @@ export async function runClientRefresh(
       tonePromise,
       painPromise,
     ]);
+    if (suggestionsPrompt) aiSteps.push("hubspot_suggestions");
+    if (briefOutdated && !briefEditedByHand) aiSteps.push("coach_brief");
+    if (toneRes.error || (toneRes.tone && toneRes.tone !== previousTone)) aiSteps.push("tone");
+    if (triggered && row.deal_recap && !row.deal_recap.pain) aiSteps.push("recap_pain");
     if (recapPain && row.deal_recap) {
       // Part de la timeline déjà filtrée plus haut (meeting retiré), s'il y en a une.
       const baseRecap = (updatePayload.deal_recap as DealRecap | undefined) ?? row.deal_recap;
@@ -504,9 +630,16 @@ export async function runClientRefresh(
     let newsNew = 0;
     let newsError: string | null = null;
     if (freshNews) {
-      if (freshNews.items.length > 0) {
-        const ranked = await rankClientNews(freshNews.items, {
+      // Seuls les articles jamais jugés passent par l'IA ; les autres gardent
+      // leur tri (mergeNewsHistory reprend ceux de la fiche).
+      const { unseen, knownIgnored } = splitUnseenNews(row.news, freshNews);
+      freshNews.items = unseen;
+      freshNews.ignored_count = knownIgnored;
+      if (unseen.length > 0) {
+        aiSteps.push("news");
+        const ranked = await rankClientNews(unseen, {
           companyName,
+          knownTitles: (row.news?.items ?? []).slice(0, 15).map((n) => n.title),
           userId,
           feature: "clients_refresh_news_rank",
           programContext:
@@ -516,12 +649,14 @@ export async function runClientRefresh(
         });
         if (ranked.error) {
           // Non triées, elles effaceraient l'importance des news déjà connues
-          // (et le signal "news à risque" du score) : on garde l'historique.
+          // (et le signal "news à risque" du score) : on garde l'historique. Pas
+          // mémorisées non plus : ces articles repassent au prochain refresh.
           aiFailed("Company news", ranked.error);
           freshNews.items = [];
         } else {
           freshNews.items = ranked.items;
-          freshNews.ignored_count = ranked.ignored;
+          freshNews.ignored_count = knownIgnored + ranked.ignored;
+          if (ranked.ranked) freshNews.judged_keys = rememberJudged(row.news, unseen);
         }
       }
       const { news, newImportantCount } = mergeNewsHistory(row.news, freshNews);
@@ -549,49 +684,112 @@ export async function runClientRefresh(
       updatePayload.coach_brief_generated_at = new Date().toISOString();
     }
 
-    // ── Health + Next actions : toujours recalculés ───────────────────────────
+    // ── Health : toujours recalculé, par règles (sans IA) ─────────────────────
     const newsForInsights = (updatePayload.news as News | undefined) ?? row.news ?? null;
     const kickoff = fieldsNow.planning?.kickoff_envisage_le?.value;
-    const health = computeHealth(ctx, prevScore, {
-      closedwonAt: row.closedwon_at,
-      kickoffDate: typeof kickoff === "string" ? kickoff : null,
-      contractEndDate: dealFields?.contract_end_date ?? null,
-      contractEndField: fieldsNow.planning?.fin_contrat_le,
-      news: newsForInsights,
-      tone: toneRes.tone,
-      toneError: toneRes.error,
-    });
-    // IA en échec : les Next actions et watch points précédents restent, datés,
-    // et la fiche le dit. Les règles ne servent que si rien n'a jamais été écrit.
-    let insights: Insights;
-    try {
-      insights = await generateInsightsAI({
-        ctx,
-        health,
-        fields: fieldsNow,
-        programs: programsNow,
+    // Relation (6 signaux) puis composition avec les scores d'usage calculés le
+    // lundi (health-compose.ts, réglage platform_adoption).
+    const adoptionMode = await loadAdoptionMode();
+    const health = composeHealth(
+      computeHealth(ctx, prevScore, {
+        closedwonAt: row.closedwon_at,
+        kickoffDate: typeof kickoff === "string" ? kickoff : null,
+        contractEndDate: dealFields?.contract_end_date ?? null,
+        contractEndField: fieldsNow.planning?.fin_contrat_le,
         news: newsForInsights,
-        closedwonAt: row.closedwon_at,
-        hubspotNextStep: dealFields?.hs_next_step ?? null,
-        contractEndDate: dealFields?.contract_end_date ?? null,
-        previous: row.insights,
-        userId,
-      });
-    } catch (e) {
-      aiFailed("Next actions and watch points", e);
-      insights = keepOrFallbackInsights(row.insights, computeInsights(ctx, health)).insights;
+        tone: toneRes.tone,
+        toneError: toneRes.error,
+      }),
+      row.adoption ?? null,
+      adoptionMode,
+      prevScore,
+    );
+
+    // ── Next actions : refaites seulement s'il y a du nouveau ─────────────────
+    // Nouveau = activité (mêmes déclencheurs que les fields), news importante,
+    // programme détecté, action cochée par l'équipe, ou situation changée
+    // (statut du health, phase du compte, next step HubSpot). Sinon les actions
+    // de la fiche restent telles quelles.
+    const prevInsights = row.insights;
+    const hubspotNextStep = dealFields?.hs_next_step ?? null;
+    // Écrites par le repli par règles (IA en échec) : lui seul ne met jamais de
+    // watch_points. Refaites au prochain refresh, même vides et sans nouveauté.
+    const ruleBased = !!prevInsights && prevInsights.watch_points === undefined;
+    const somethingNew = triggered || newsNew > 0 || changedFields.length > 0 || programChanges.length > 0;
+    // Textes écrits avant leur contrôle en code (exchanges.ts, 2026-12-21) : refaits
+    // une fois, sinon une phrase fausse resterait tant que rien n'est nouveau.
+    const uncheckedTexts = !!row.health && !row.health.summary_source;
+    const insightsWanted =
+      somethingNew ||
+      uncheckedTexts ||
+      !prevInsights?.generated_at ||
+      !!prevInsights.retry ||
+      ruleBased ||
+      health.label !== row.health?.label ||
+      health.phase?.key !== row.health?.phase?.key ||
+      (prevInsights.hubspot_next_step !== undefined && prevInsights.hubspot_next_step !== hubspotNextStep) ||
+      prevInsights.actions.some((a) => !!a.done_at && a.done_at > prevInsights.generated_at);
+    if (insightsWanted) aiSteps.push("next_actions");
+    // IA en échec : les Next actions et watch points précédents restent, datés,
+    // la fiche le dit et ils sont refaits au prochain refresh (retry). Les règles
+    // ne servent que si rien n'a jamais été écrit.
+    let insights: Insights;
+    if (!insightsWanted && prevInsights) {
+      insights = prevInsights;
+    } else {
+      try {
+        const fresh = await generateInsightsAI({
+          ctx,
+          health,
+          fields: fieldsNow,
+          programs: programsNow,
+          news: newsForInsights,
+          closedwonAt: row.closedwon_at,
+          hubspotNextStep,
+          contractEndDate: dealFields?.contract_end_date ?? null,
+          previous: prevInsights,
+          userId,
+        });
+        insights = { ...fresh, hubspot_next_step: hubspotNextStep };
+      } catch (e) {
+        aiFailed("Next actions and watch points", e);
+        const res = keepOrFallbackInsights(prevInsights, computeInsights(ctx, health));
+        insights = res.kept ? { ...res.insights, retry: true } : res.insights;
+      }
     }
-    // Toujours une phrase : sans IA, elle est écrite à partir des dates.
-    const summary = await generateHealthSummary(ctx, health, {
-      userId,
-      contractEnd: resolveContractEnd({
-        contractEndDate: dealFields?.contract_end_date ?? null,
-        closedwonAt: row.closedwon_at,
-        conversationsField: fieldsNow.planning?.fin_contrat_le,
-      }).date,
-    });
-    health.summary = summary.text;
-    health.summary_source = summary.source;
+    // Phrase du score : gardée tant que rien n'est nouveau et que le score reste
+    // proche de celui qu'elle explique.
+    const prevSummary = row.health?.summary ?? null;
+    const summaryScore = row.health?.summary_score ?? prevScore;
+    // Écrite à partir des dates parce que l'IA ne répondait pas : à refaire.
+    const summaryRetry = row.health?.summary_source === "facts" && typeof row.health.summary_score !== "number";
+    const summaryWanted =
+      somethingNew ||
+      uncheckedTexts ||
+      summaryRetry ||
+      !prevSummary ||
+      health.label !== row.health?.label ||
+      summaryScore === null ||
+      Math.abs(health.score - summaryScore) >= SUMMARY_SCORE_DRIFT;
+    if (summaryWanted) {
+      aiSteps.push("health_summary");
+      // Toujours une phrase : sans IA, elle est écrite à partir des dates.
+      const summary = await generateHealthSummary(ctx, health, {
+        userId,
+        contractEnd: resolveContractEnd({
+          contractEndDate: dealFields?.contract_end_date ?? null,
+          closedwonAt: row.closedwon_at,
+          conversationsField: fieldsNow.planning?.fin_contrat_le,
+        }).date,
+      });
+      health.summary = summary.text;
+      health.summary_source = summary.source;
+      health.summary_score = summary.error ? null : health.score;
+    } else {
+      health.summary = prevSummary;
+      health.summary_source = row.health?.summary_source;
+      health.summary_score = summaryScore;
+    }
 
     const existingHistory = Array.isArray(row.health_history) ? row.health_history : [];
     const trimmedHistory = [
@@ -602,6 +800,13 @@ export async function runClientRefresh(
     const report: RefreshReport = {
       refreshed_at: new Date().toISOString(),
       trigger,
+      extraction: {
+        mode: !needFields && !needPrograms ? "none" : delta ? "incremental" : "full",
+        reason: extractionReason,
+        since: deltaSince,
+        prompt_chars: (fieldsPrompt ?? programsPrompt)?.length ?? null,
+      },
+      ai_steps: aiSteps,
       health_before: prevScore,
       health_after: health.score,
       new_activity_count: newActivityCount,
@@ -678,6 +883,17 @@ export async function runClientRefresh(
       }
     }
 
+    // Dates d'extraction (migration clients_incremental_refresh.sql) : le
+    // prochain refresh incrémental lit ce qui arrive après.
+    // Sans extraction, les dates déduites de l'ancien refresh sont figées (sinon
+    // elles avanceraient chaque semaine et un email sortant ne serait jamais lu).
+    // Une extraction ratée ne les avance pas : la suivante doit relire la même période.
+    if (incrementalColumns) {
+      const extracted = (needFields || needPrograms) && !extractionFailed;
+      if (extracted || !row.fields_extracted_at) updatePayload.fields_extracted_at = extracted ? report.refreshed_at : extractedAt;
+      if ((extracted && fullRead) || !row.full_extracted_at) updatePayload.full_extracted_at = extracted && fullRead ? report.refreshed_at : fullExtractedAt;
+    }
+
     updatePayload.health = health;
     updatePayload.health_history = trimmedHistory;
     updatePayload.insights = insights;
@@ -713,6 +929,8 @@ export async function runClientRefresh(
           changed_fields: [],
           error: errMsg,
           pending_extraction: row.last_refresh_report?.pending_extraction,
+          // Dit au prochain passage si la lecture ratée était complète.
+          extraction: row.last_refresh_report?.pending_extraction ? row.last_refresh_report.extraction : undefined,
         } satisfies RefreshReport,
       })
       .eq("id", clientId);

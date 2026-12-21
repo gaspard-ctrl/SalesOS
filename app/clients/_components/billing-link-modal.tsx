@@ -30,7 +30,7 @@ function fold(s: string): string {
 // "Not in sheet" cliquable des deux vues de /clients : ouvre le sélecteur sans
 // naviguer (la ligne de la vue simple est un <Link>, celle de la vue avancée a
 // un onRowClick).
-export function NotInSheetButton({ label, onClick }: { label: string; onClick: () => void }) {
+export function NotInSheetButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
@@ -41,9 +41,9 @@ export function NotInSheetButton({ label, onClick }: { label: string; onClick: (
         onClick();
       }}
       title="Billed revenue unknown: link this account to its row of the revenue sheet"
-      style={{ fontSize: 12, fontWeight: 600, color: COLORS.warn, textDecorationColor: COLORS.warnLine, whiteSpace: "nowrap" }}
+      style={{ fontSize: 12, fontWeight: 500, whiteSpace: "nowrap" }}
     >
-      {label} · Link
+      Link it
     </button>
   );
 }

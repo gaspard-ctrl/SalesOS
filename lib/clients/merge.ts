@@ -4,6 +4,7 @@ import { billingNamesOf, mergedBillingLink } from "./billing-link";
 import { DEAL_NAME_NOISE_TOKENS, tokenizeWords } from "./claap-discovery";
 import { fillEmptyFields } from "./merge-fields";
 import { concatPrograms } from "./programs";
+import { isMissingTable } from "../platform/store";
 import { toClientTier } from "./tier";
 import type { AccountCompany, Billing, ClientRow, HealthLabel, MergedClient, OnboardingChecklist } from "./types";
 
@@ -337,6 +338,14 @@ export async function mergeClients(keptId: string, absorbedId: string, by: strin
   // (sinon ON DELETE SET NULL les détache). Best-effort.
   const { error: videoErr } = await db.from("video_jobs").update({ client_id: kept.id }).eq("client_id", absorbed.id);
   if (videoErr) console.warn(`[clients/merge] video_jobs relink failed: ${videoErr.message}`);
+
+  // Comptes et programmes de la plateforme reliés à la fiche absorbée : passés à
+  // la fiche gardée (sinon ON DELETE CASCADE efface les liens). Les alertes
+  // d'usage, elles, sont recalculées. Bloquant : un lien perdu ne se voit pas.
+  for (const table of ["client_platform_companies", "platform_program_links"]) {
+    const { error: linkErr } = await db.from(table).update({ client_id: kept.id }).eq("client_id", absorbed.id);
+    if (linkErr && !isMissingTable(linkErr.message)) return { ok: false, status: 500, error: `Merge stopped: platform links could not be moved (${linkErr.message}). Try again.` };
+  }
 
   // La fiche gardée a déjà tout (snapshot compris) : relancer la fusion après un
   // échec ici est sans effet de bord.

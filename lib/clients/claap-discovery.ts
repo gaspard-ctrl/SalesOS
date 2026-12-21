@@ -5,6 +5,7 @@ import {
   extractTitleSearchHint,
   type ClaapRecording,
 } from "../claap";
+import { db } from "../db";
 import type { DealSnapshot } from "../hubspot";
 import type { ClaapMeetingForClient } from "./context";
 import type { MeetingCandidate } from "./types";
@@ -13,8 +14,14 @@ import type { MeetingCandidate } from "./types";
 // exemple parce qu'ils sont trop anciens ou n'ont jamais été poussés via le
 // webhook Claap — on va chercher en direct sur Claap. Match d'un recording au
 // deal courant via :
-//  - domaine email d'au moins un participant qui matche la company HubSpot ou
-//    un contact du deal,
+//  - domaine email d'au moins un participant qui est celui du CLIENT (company
+//    HubSpot, companies du compte, ou contact du deal dont le domaine porte le
+//    nom du client),
+//  - OU domaine d'un PARTENAIRE (contact du deal chez un tiers, ex. GP
+//    Strategies pour Philip Morris), SAUF si le meeting concerne visiblement
+//    quelqu'un d'autre : une autre société présente, ou un autre client nommé
+//    dans le titre. Un partenaire travaille pour plusieurs clients : son seul
+//    domaine ramenait les meetings Safran sur la fiche Philip Morris (2026-12-21),
 //  - OU titre du recording qui contient un token du nom de la company.
 //
 // Dédoublonnage : on exclut les recording_id déjà dans sales_coach_analyses,
@@ -104,23 +111,57 @@ export function isExcludedEmailDomain(d: string): boolean {
   return PUBLIC_EMAIL_DOMAINS.has(d) || OWN_EMAIL_DOMAINS.has(d);
 }
 
-function extractDomainsFromDeal(deal: DealSnapshot): Set<string> {
-  const domains = new Set<string>();
-  const isExcluded = isExcludedEmailDomain;
-
-  const companyDomain = deal.company?.domain?.toLowerCase().trim();
-  if (companyDomain && !isExcluded(companyDomain)) domains.add(companyDomain);
-
-  for (const c of deal.contacts ?? []) {
-    const email = c.email?.toLowerCase().trim();
-    if (!email || !email.includes("@")) continue;
-    const dom = email.split("@")[1];
-    if (dom && !isExcluded(dom)) domains.add(dom);
-  }
-  return domains;
+function cleanDomain(d: string | null | undefined): string | null {
+  const dom = d?.toLowerCase().trim().replace(/^www\./, "");
+  return dom && !isExcludedEmailDomain(dom) ? dom : null;
 }
 
-function extractCompanyNameTokens(deal: DealSnapshot): string[] {
+// Nom porté par un domaine : "vinci-construction.com" -> "vinci-construction",
+// "vinciconstruction.co.uk" -> "vinciconstruction".
+function domainLabel(domain: string): string {
+  const parts = domain.split(".");
+  const tld = parts.length > 2 && parts[parts.length - 2].length <= 3 ? 2 : 1;
+  return parts[Math.max(0, parts.length - tld - 1)];
+}
+
+export type DealDomains = {
+  // Domaines du client : un participant suffit.
+  own: Set<string>;
+  // Domaines de tiers présents sur le deal : le meeting ne doit pas concerner
+  // quelqu'un d'autre (cf. recordingMatchesDeal).
+  partner: Set<string>;
+  // Noms courts du client tirés de ses domaines ("pmi"), pour lire ces titres.
+  shortNames: Set<string>;
+};
+
+/**
+ * Domaines email d'un deal, client et partenaires séparés. Un contact est chez
+ * le client si son domaine est celui de la company ou d'une company du compte
+ * (`accountDomains`), ou s'il porte le nom du client (messikagroup.com,
+ * vinci-construction.com, agicap.com pour agicap.fr). Sans domaine connu pour la
+ * company, rien ne permet de trancher : tous les contacts comptent comme client.
+ */
+export function dealDomains(deal: DealSnapshot, accountDomains: Array<string | null | undefined> = []): DealDomains {
+  const own = new Set<string>();
+  const partner = new Set<string>();
+  const company = cleanDomain(deal.company?.domain);
+  if (company) own.add(company);
+  const known = new Set([company, ...accountDomains.map(cleanDomain)].filter((d): d is string => !!d));
+  const names = [...new Set([...[...known].map(domainLabel), ...extractCompanyNameTokens(deal)])];
+  const carriesName = (domain: string) => {
+    const label = domainLabel(domain);
+    return names.some((n) => (n.length >= 4 ? label.includes(n) || n.includes(label) : label === n || label.split("-").includes(n)));
+  };
+  for (const c of deal.contacts ?? []) {
+    const dom = cleanDomain(c.email?.includes("@") ? c.email.split("@")[1] : null);
+    if (!dom) continue;
+    if (known.size === 0 || known.has(dom) || carriesName(dom)) own.add(dom);
+    else partner.add(dom);
+  }
+  return { own, partner, shortNames: new Set([...known].map(domainLabel).filter((n) => n.length >= 3 && !GENERIC_NAME_TOKENS.has(n))) };
+}
+
+export function extractCompanyNameTokens(deal: DealSnapshot): string[] {
   // Tokens DISTINCTIFS utilisés pour matcher le titre d'un recording. Sources :
   //  - nom de la company HubSpot (le plus fiable)
   //  - extraction depuis le nom du deal via le helper existant
@@ -163,17 +204,24 @@ function recordingDateMs(rec: ClaapRecording): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-function recordingMatchesDeal(
-  rec: ClaapRecording,
-  domains: Set<string>,
+export function recordingMatchesDeal(
+  rec: Pick<ClaapRecording, "title" | "meeting">,
+  domains: DealDomains,
   nameTokens: string[],
+  // Mots distinctifs des noms des AUTRES clients (loadOtherClientNames).
+  otherClients: ReadonlySet<string> = new Set(),
 ): boolean {
-  // 1. Match par domaine email participant — le signal le plus fort
-  if (domains.size > 0) {
-    for (const p of rec.meeting?.participants ?? []) {
-      const dom = p.email?.toLowerCase().trim().split("@")[1];
-      if (dom && domains.has(dom)) return true;
-    }
+  // 1. Match par domaine email participant, le signal le plus fort
+  const present = new Set((rec.meeting?.participants ?? []).map((p) => p.email?.toLowerCase().trim().split("@")[1]).filter((d): d is string => !!d));
+  if ([...present].some((d) => domains.own.has(d))) return true;
+  // 1 bis. Partenaire présent sans le client : oui si le titre nomme le client
+  // par son nom court, non si une autre société est là ou si le titre nomme un
+  // autre client.
+  if ([...present].some((d) => domains.partner.has(d))) {
+    const title = tokenizeWords(rec.title ?? "");
+    if (title.some((w) => domains.shortNames.has(w))) return true;
+    const someoneElse = [...present].some((d) => !domains.partner.has(d) && !isExcludedEmailDomain(d)) || title.some((w) => otherClients.has(w));
+    if (!someoneElse) return true;
   }
   // 2. Fallback : le titre du recording contient un token DISTINCTIF du nom de
   // la company, en match MOT ENTIER (pas sous-chaîne). Les tokens génériques
@@ -188,6 +236,18 @@ function recordingMatchesDeal(
     }
   }
   return false;
+}
+
+/** Mots distinctifs des noms des autres fiches ("safran"), sans ceux du client. */
+export async function loadOtherClientNames(ownNames: Iterable<string>): Promise<Set<string>> {
+  const { data, error } = await db.from("clients").select("company_name");
+  if (error) throw new Error(`clients read failed: ${error.message}`);
+  const own = new Set(ownNames);
+  return new Set(
+    ((data ?? []) as Array<{ company_name: string | null }>)
+      .flatMap((c) => tokenizeWords(c.company_name ?? ""))
+      .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !DEAL_NAME_NOISE_TOKENS.has(w) && !own.has(w)),
+  );
 }
 
 async function fetchTranscriptText(url: string): Promise<string | null> {
@@ -207,12 +267,15 @@ async function fetchTranscriptText(url: string): Promise<string | null> {
 async function scanMatchingRecordings(
   deal: DealSnapshot | null,
   alreadyIndexed: Set<string>,
+  accountDomains?: Array<string | null | undefined>,
 ): Promise<ClaapRecording[]> {
   if (!deal || !process.env.CLAAP_API_TOKEN) return [];
 
-  const domains = extractDomainsFromDeal(deal);
+  const domains = dealDomains(deal, accountDomains);
   const nameTokens = extractCompanyNameTokens(deal);
-  if (domains.size === 0 && nameTokens.length === 0) return [];
+  if (domains.own.size === 0 && domains.partner.size === 0 && nameTokens.length === 0) return [];
+  // Utile seulement avec un partenaire sur le deal.
+  const otherClients = domains.partner.size > 0 ? await loadOtherClientNames([...nameTokens, ...domains.shortNames]) : undefined;
 
   // Calcule la borne basse (et UNIQUEMENT la borne basse) :
   //  - createdate du deal − WINDOW_BEFORE_DAYS pour couvrir la prospection
@@ -257,14 +320,14 @@ async function scanMatchingRecordings(
     if (alreadyIndexed.has(rec.id)) continue;
     const ms = recordingDateMs(rec);
     if (ms !== null && ms < windowStart) continue;
-    if (!recordingMatchesDeal(rec, domains, nameTokens)) continue;
+    if (!recordingMatchesDeal(rec, domains, nameTokens, otherClients)) continue;
     matches.push(rec);
     if (matches.length >= MAX_EXTRA_MATCHES) break;
   }
 
   console.log(
     `[clients/claap-discovery] deal=${deal.id} : matched ${matches.length} Claap recording(s) non indexé(s) ` +
-      `(scanned=${recordings.length}, domains=[${Array.from(domains).join(",")}], tokens=[${nameTokens.join(",")}], ` +
+      `(scanned=${recordings.length}, domains=[${Array.from(domains.own).join(",")}]${domains.partner.size ? `, partners=[${Array.from(domains.partner).join(",")}]` : ""}, tokens=[${nameTokens.join(",")}], ` +
       `since=${new Date(windowStart).toISOString().slice(0, 10)})`,
   );
   return matches;
@@ -273,8 +336,9 @@ async function scanMatchingRecordings(
 export async function discoverExtraClaapMeetings(
   deal: DealSnapshot | null,
   alreadyIndexed: Set<string>,
+  accountDomains?: Array<string | null | undefined>,
 ): Promise<ClaapMeetingForClient[]> {
-  const matches = await scanMatchingRecordings(deal, alreadyIndexed);
+  const matches = await scanMatchingRecordings(deal, alreadyIndexed, accountDomains);
   if (matches.length === 0) return [];
 
   // Fetch transcripts en parallèle (max 15 = OK, pas de rate limit côté
@@ -295,8 +359,9 @@ export async function discoverExtraClaapMeetings(
 export async function discoverClaapMeetingCandidates(
   deal: DealSnapshot | null,
   alreadyIndexed: Set<string>,
+  accountDomains?: Array<string | null | undefined>,
 ): Promise<MeetingCandidate[]> {
-  const matches = await scanMatchingRecordings(deal, alreadyIndexed);
+  const matches = await scanMatchingRecordings(deal, alreadyIndexed, accountDomains);
   return matches.map((rec) => ({
     recording_id: rec.id,
     meeting_title: rec.title ?? null,

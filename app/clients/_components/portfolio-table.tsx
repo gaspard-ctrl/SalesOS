@@ -1,25 +1,18 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { COLORS } from "@/app/clients/_components/theme";
-import { DataTable, type Column, type SortDir } from "@/components/ui/data-table";
+import type { SortDir } from "@/components/ui/data-table";
 import type { ClientPortfolioItem } from "@/lib/clients/portfolio";
-import type { ClientTier } from "@/lib/clients/tier";
-import { HealthBadge } from "./health-badge";
-import { TierSelect } from "./tier-select";
-import { NotInSheetButton } from "./billing-link-modal";
-import { ContractEndOrigin, InvalidContractEnd, Tag, contractEndTone, daysAgo, daysUntil, fmtDay, fmtEur } from "../[id]/_components/ui";
+import type { HealthLabel } from "@/lib/clients/types";
+import { ContractEndOrigin, contractEndTone, daysAgo, daysUntil, fmtDay } from "../[id]/_components/ui";
 import { DUE_LABEL } from "../[id]/_components/next-actions-card";
+import { InfoTip } from "../[id]/_components/info-tip";
 
-// Tableau de la vue avancée (/clients, case "Advanced view") : une ligne par
-// fiche, les infos clés de Key insights pour comparer les comptes et
-// prioriser. Couleurs neutres par défaut ; ambre/rouge réservés à la santé, la
-// fin de contrat proche et les infos manquantes, rose à l'échéance "This
-// week". Le tier (modifiable en place) et la phase du compte ont leur colonne.
-// Next billing (saisie manuelle) n'est pas une colonne : il reste dans Key
-// dates sur la fiche.
+// Briques de la liste /clients (accounts-table.tsx) : tri, phase, cellules
+// Priority, Last touch, Contract end. Table calme (proposition A validée par
+// Arthur le 2026-12-21) : deux lignes par cellule, encre puis gris, et une
+// seule couleur par compte, le point de santé. Pas de pastille, sauf "Meetings
+// to confirm" (action attendue avant toute analyse).
 
 export type HubspotState = "loading" | "ok" | "error";
 export type PortfolioSort = { key: string; dir: SortDir };
@@ -33,26 +26,24 @@ export const PHASE: Record<PhaseKey, { label: string; tone: "neutral" | "brand";
   renewal: { label: "Renewal", tone: "brand", order: 2 },
 };
 
-function StatusPill({ status, amCsNotifiedAt }: { status: ClientPortfolioItem["enrichment_status"]; amCsNotifiedAt: string | null }) {
-  // Une fois enrichie et transmise à l'AM/CS, la fiche n'a plus de statut à
-  // signaler : seuls les états intermédiaires s'affichent.
-  if (status === "done" && amCsNotifiedAt) return null;
-  const s =
-    status === "done"
-      ? { tone: "warn" as const, label: "To validate" }
-      : status === "awaiting_meetings"
-        ? { tone: "neutral" as const, label: "Meetings to confirm" }
-        : status === "running"
-          ? { tone: "info" as const, label: "Enriching…" }
-          : status === "error"
-            ? { tone: "err" as const, label: "Enrichment error" }
-            : { tone: "neutral" as const, label: "Pending" };
-  return <Tag tone={s.tone}>{s.label}</Tag>;
+// Meetings trouvés mais pas encore confirmés : rien n'est analysé. La ligne
+// n'affiche que le nom et "Meetings to confirm", les autres colonnes restent
+// vides (demande d'Arthur du 2026-12-21).
+export function awaitsMeetings(c: ClientPortfolioItem): boolean {
+  return c.enrichment_status === "awaiting_meetings";
 }
 
-function relDays(days: number): string {
+function dayCount(n: number): string {
+  return `${n} day${n === 1 ? "" : "s"}`;
+}
+
+function agoLabel(days: number): string {
+  return days <= 0 ? "today" : `${dayCount(days)} ago`;
+}
+
+function untilLabel(days: number): string {
   if (days === 0) return "today";
-  return days > 0 ? `in ${days}d` : `${-days}d ago`;
+  return days > 0 ? `in ${dayCount(days)}` : agoLabel(-days);
 }
 
 // Statut du handover dans l'ordre du cycle de vie, l'erreur en tête (bloquante).
@@ -81,6 +72,9 @@ function personKey(name: string | null, email: string | null): string | null {
 // Valeurs de tri des deux vues de /clients (clés = colonnes) : null toujours
 // en bas, quel que soit le sens.
 function sortValue(c: ClientPortfolioItem, key: string): number | string | null {
+  // Colonnes vides à l'écran : en bas du tri aussi. La priorité garde sa place,
+  // pour qu'un compte à confirmer ne disparaisse pas en fin de liste.
+  if (awaitsMeetings(c) && key !== "account" && key !== "priority") return null;
   switch (key) {
     case "account":
       return c.company_name.toLowerCase();
@@ -94,6 +88,10 @@ function sortValue(c: ClientPortfolioItem, key: string): number | string | null 
       return statusOrder(c);
     case "health":
       return c.health?.score ?? null;
+    case "priority":
+      return c.priority?.score ?? null;
+    case "pace":
+      return c.pace?.pace ?? null;
     case "phase":
       return c.health?.phase ? PHASE[c.health.phase.key].order : null;
     case "billed":
@@ -126,58 +124,80 @@ export function sortPortfolio(rows: ClientPortfolioItem[], sort: PortfolioSort):
   });
 }
 
-const SUB: React.CSSProperties = { fontSize: 11.5, color: COLORS.ink3, marginTop: 3, whiteSpace: "nowrap" };
+const ELLIPSIS: React.CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+export const LINE: React.CSSProperties = { ...ELLIPSIS, fontSize: 13.5, lineHeight: "20px", color: COLORS.ink0, fontVariantNumeric: "tabular-nums" };
+export const SUB: React.CSSProperties = { ...ELLIPSIS, fontSize: 12, lineHeight: "18px", color: COLORS.ink2, marginTop: 2, fontVariantNumeric: "tabular-nums" };
 
-function ContractEndCell({ client, hubspot }: { client: ClientPortfolioItem; hubspot: HubspotState }) {
-  if (hubspot === "loading") return <span style={{ fontSize: 12, color: COLORS.ink4 }}>…</span>;
-  if (hubspot === "error") return <span style={{ fontSize: 12, color: COLORS.warn }}>HubSpot unreachable</span>;
+// Cellule type : la valeur, puis son contexte en gris. `muted` = rien à lire
+// (donnée absente), `strong` = échéance proche.
+export function TwoLines({ main, sub, title, muted, strong }: { main: React.ReactNode; sub?: React.ReactNode; title?: string; muted?: boolean; strong?: boolean }) {
+  return (
+    <div style={{ minWidth: 0 }} title={title}>
+      <div style={{ ...LINE, ...(muted ? { color: COLORS.ink2 } : null), ...(strong ? { fontWeight: 600 } : null) }}>{main}</div>
+      {sub ? <div style={{ ...SUB, ...(strong ? { color: COLORS.ink0 } : null) }}>{sub}</div> : null}
+    </div>
+  );
+}
+
+// Point de santé, seule couleur d'une ligne. Toujours suivi du libellé écrit.
+const HEALTH_DOT: Record<HealthLabel, string> = { green: "#3fa67a", yellow: "#e5a50a", red: "#d92d20" };
+export function HealthDot({ label }: { label: HealthLabel | null }) {
+  return (
+    <span
+      aria-hidden
+      style={{
+        display: "inline-block",
+        width: 8,
+        height: 8,
+        borderRadius: 99,
+        flexShrink: 0,
+        ...(label ? { background: HEALTH_DOT[label] } : { boxShadow: `inset 0 0 0 1.5px ${COLORS.ink4}` }),
+      }}
+    />
+  );
+}
+
+export function ContractEndCell({ client, hubspot }: { client: ClientPortfolioItem; hubspot: HubspotState }) {
+  if (hubspot === "loading") return <TwoLines main="…" muted />;
+  // Seul cas en couleur : la source a échoué, la date n'est pas "absente".
+  if (hubspot === "error") return <TwoLines main={<span style={{ color: COLORS.warn }}>HubSpot</span>} sub={<span style={{ color: COLORS.warn }}>unreachable</span>} />;
   const contractEnd = client.contract_end;
   const end = contractEnd?.date ?? null;
-  if (contractEnd?.rejected && !end) return <span style={{ fontSize: 12 }}><InvalidContractEnd end={contractEnd} /></span>;
-  if (!contractEnd || !end) return <span style={{ fontSize: 12, color: COLORS.warn }}>Missing in HubSpot</span>;
+  if (contractEnd?.rejected && !end) return <TwoLines main="Invalid" sub="in HubSpot" muted title="The HubSpot date is before the signature. Fix it in HubSpot." />;
+  if (!contractEnd || !end) return <TwoLines main="Missing" sub="in HubSpot" muted />;
   const days = daysUntil(end);
-  const tone = contractEndTone(days);
   return (
-    <div>
-      <div style={{ fontSize: 13, color: tone === "err" ? COLORS.err : COLORS.ink0, fontWeight: 600, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-        {fmtDay(end, true)}
-        <ContractEndOrigin end={contractEnd} compact />
-      </div>
-      {days !== null &&
-        (tone && tone !== "neutral" ? (
-          <div style={{ marginTop: 3 }}>
-            <Tag tone={tone}>{days < 0 ? "Ended" : relDays(days)}</Tag>
-          </div>
-        ) : (
-          <div style={SUB}>{relDays(days)}</div>
-        ))}
-    </div>
+    <TwoLines
+      // 30 jours ou moins, ou déjà terminé : en gras, sans couleur.
+      strong={contractEndTone(days) === "err"}
+      main={fmtDay(end, true)}
+      sub={
+        <>
+          {days !== null ? untilLabel(days) : null}
+          <ContractEndOrigin end={contractEnd} compact />
+        </>
+      }
+    />
   );
 }
 
 // Dernier contact (HubSpot ou Claap), calculé avec la santé.
-function LastTouchCell({ client }: { client: ClientPortfolioItem }) {
+export function LastTouchCell({ client }: { client: ClientPortfolioItem }) {
   const last = client.last_contact;
   if (!last) {
-    return (
-      <span style={{ fontSize: 12, color: COLORS.ink4 }} title={client.health ? "No dated HubSpot or Claap activity" : "Computed with the health score, not available yet"}>
-        {client.health ? "No activity" : "-"}
-      </span>
-    );
+    return <TwoLines main={client.health ? "No activity" : "-"} muted title={client.health ? "No dated HubSpot or Claap activity" : "Computed with the health score, not available yet"} />;
   }
   const ago = daysAgo(last.at);
   return (
-    <div title="Latest HubSpot activity or Claap meeting">
-      <div style={{ fontSize: 13, color: COLORS.ink0, fontWeight: 500, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-        {fmtDay(last.at)}
-        {ago !== null && <span style={{ color: COLORS.ink3, fontWeight: 400 }}> · {ago <= 0 ? "today" : `${ago}d ago`}</span>}
-      </div>
-      {last.source && <div style={SUB}>via {last.source === "claap" ? "Claap" : "HubSpot"}</div>}
-    </div>
+    <TwoLines
+      main={fmtDay(last.at)}
+      sub={ago !== null ? agoLabel(ago) : null}
+      title={last.source ? `Latest activity, from ${last.source === "claap" ? "Claap" : "HubSpot"}` : "Latest HubSpot activity or Claap meeting"}
+    />
   );
 }
 
-function Person({ role, name, email }: { role: "AM" | "CS"; name: string | null; email: string | null }) {
+export function Person({ role, name, email }: { role: "AM" | "CS"; name: string | null; email: string | null }) {
   const label = name || email;
   return (
     <div style={{ fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", lineHeight: 1.6 }} title={email ?? undefined}>
@@ -187,203 +207,37 @@ function Person({ role, name, email }: { role: "AM" | "CS"; name: string | null;
   );
 }
 
-export function PortfolioTable({
-  clients,
-  loading,
-  error,
-  onRetry,
-  sort,
-  onSortChange,
-  hubspot,
-  onTierSaved,
-  onLinkBilling,
-}: {
-  clients: ClientPortfolioItem[];
-  loading: boolean;
-  error: string | null;
-  onRetry: () => void;
-  sort: PortfolioSort;
-  onSortChange: (s: PortfolioSort) => void;
-  hubspot: HubspotState;
-  onTierSaved: (clientId: string, tier: ClientTier | null) => void;
-  onLinkBilling: (client: ClientPortfolioItem) => void;
-}) {
-  const router = useRouter();
-  const year = new Date().getFullYear();
-
-  const columns: Column<ClientPortfolioItem>[] = [
-    {
-      key: "account",
-      header: "Account",
-      sortable: true,
-      sortFirstDir: "asc",
-      width: 190,
-      render: (c) => (
-        <div style={{ minWidth: 0 }}>
-          <Link
-            href={`/clients/${c.id}`}
-            onClick={(e) => e.stopPropagation()}
-            style={{ fontSize: 13.5, fontWeight: 700, color: COLORS.ink0, textDecoration: "none", lineHeight: 1.35 }}
-          >
-            {c.company_name}
-          </Link>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
-            <StatusPill status={c.enrichment_status} amCsNotifiedAt={c.am_cs_notified_at} />
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: "tier",
-      header: "Tier",
-      sortable: true,
-      sortFirstDir: "asc",
-      width: 92,
-      render: (c) => <TierSelect clientId={c.id} tier={c.tier} onSaved={(tier) => onTierSaved(c.id, tier)} />,
-    },
-    {
-      key: "phase",
-      header: "Phase",
-      sortable: true,
-      sortFirstDir: "asc",
-      width: 104,
-      render: (c) => {
-        const phase = c.health?.phase ? PHASE[c.health.phase.key] : null;
-        return phase ? (
-          <Tag tone={phase.tone}>{phase.label}</Tag>
-        ) : (
-          <span style={{ fontSize: 12, color: COLORS.ink4 }} title="Phase computed with the health score, not available yet">
-            -
-          </span>
-        );
-      },
-    },
-    {
-      key: "health",
-      header: "Health",
-      sortable: true,
-      sortFirstDir: "asc",
-      width: 190,
-      render: (c) => (
-        <div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <HealthBadge health={c.health} />
-            {c.health?.trend === "up" && <ArrowUpRight size={13} style={{ color: COLORS.ok }} aria-label="Improving" />}
-            {c.health?.trend === "down" && <ArrowDownRight size={13} style={{ color: COLORS.err }} aria-label="Declining" />}
-          </div>
-          {c.top_risk && (
-            <div style={{ fontSize: 11.5, color: COLORS.ink2, marginTop: 4, lineHeight: 1.35 }} title="Main signal pulling the score down">
-              {c.top_risk}
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      // Facturé lifetime (colonne Total du sheet revenue), pas le montant du deal
-      // HubSpot. Jamais 0 quand la société n'est pas dans le sheet.
-      key: "billed",
-      header: "Billed",
-      sortable: true,
-      width: 130,
-      render: (c) =>
-        c.billing_matched ? (
-          <div title="Billed since the start, from the revenue sheet (Total column)">
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: COLORS.ink0, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-              {fmtEur(c.billed_lifetime)}
-            </div>
-            <div style={SUB}>
-              All time{c.billed_current_year != null ? ` · ${fmtEur(c.billed_current_year)} in ${year}` : ""}
-            </div>
-          </div>
-        ) : (
-          <NotInSheetButton label="Not in revenue sheet" onClick={() => onLinkBilling(c)} />
-        ),
-    },
-    {
-      key: "next_step",
-      header: "Next step",
-      sortable: true,
-      sortFirstDir: "asc",
-      render: (c) =>
-        c.next_action ? (
-          <div style={{ minWidth: 200 }}>
-            <div
-              style={{
-                fontSize: 13,
-                color: COLORS.ink0,
-                lineHeight: 1.4,
-                display: "-webkit-box",
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
-              }}
-              title={c.next_action.title}
-            >
-              {c.next_action.title}
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6 }}>
-              {c.next_action.owner && <Tag>{c.next_action.owner}</Tag>}
-              {c.next_action.due && <Tag tone={c.next_action.due === "this_week" ? "brand" : "neutral"}>{DUE_LABEL[c.next_action.due]}</Tag>}
-              {c.open_actions > 1 && <span style={{ fontSize: 11.5, color: COLORS.ink3 }}>+{c.open_actions - 1} more</span>}
-            </div>
-          </div>
-        ) : (
-          <span style={{ fontSize: 12, color: COLORS.ink4 }}>{c.enrichment_status === "done" ? "No open action" : "Not analysed yet"}</span>
-        ),
-    },
-    {
-      key: "last_touch",
-      header: "Last touch",
-      sortable: true,
-      width: 120,
-      render: (c) => <LastTouchCell client={c} />,
-    },
-    {
-      key: "contract_end",
-      header: "Contract end",
-      sortable: hubspot === "ok",
-      sortFirstDir: "asc",
-      width: 120,
-      render: (c) => <ContractEndCell client={c} hubspot={hubspot} />,
-    },
-    {
-      key: "team",
-      header: "Team",
-      sortable: true,
-      sortFirstDir: "asc",
-      width: 160,
-      render: (c) => (
-        <div style={{ maxWidth: 160 }}>
-          <Person role="AM" name={c.am_name} email={c.am_email} />
-          <Person role="CS" name={c.cs_name} email={c.cs_email} />
-        </div>
-      ),
-    },
-  ];
-
+// Score de priorité (plan §11) : le chiffre, le risque de churn s'il est élevé,
+// et la décomposition au survol du (i).
+export function PriorityCell({ c }: { c: ClientPortfolioItem }) {
+  const p = c.priority;
+  if (!p) return <TwoLines main="-" muted />;
+  const line = (label: string, v: number, note?: string) => (
+    <div style={{ display: "flex", gap: 8, padding: "3px 0", borderTop: `1px solid ${COLORS.line}` }}>
+      <span style={{ flex: 1, color: COLORS.ink1 }}>
+        {label}
+        {note ? <span style={{ color: COLORS.ink3 }}> · {note}</span> : null}
+      </span>
+      <b style={{ fontVariantNumeric: "tabular-nums", color: v > 0 ? COLORS.ink0 : COLORS.ink4 }}>+{v}</b>
+    </div>
+  );
   return (
-    <div className="ds-card" style={{ overflowX: "auto", borderRadius: 14 }}>
-      <DataTable<ClientPortfolioItem>
-        columns={columns}
-        rows={clients}
-        rowKey={(c) => c.id}
-        loading={loading}
-        error={error}
-        onRetry={onRetry}
-        sort={sort}
-        onSortChange={onSortChange}
-        onRowClick={(c) => router.push(`/clients/${c.id}`)}
-        style={{ minWidth: 1320 }}
-        empty={
-          <div style={{ padding: 40, textAlign: "center" }}>
-            <div style={{ fontSize: 14, color: COLORS.ink2 }}>No clients match these filters.</div>
-            <div style={{ fontSize: 12, color: COLORS.ink3, marginTop: 6 }}>
-              Clients are created automatically when a HubSpot deal moves to closed-won.
-            </div>
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 4, height: 20 }}>
+        <span style={LINE}>{p.score}</span>
+        <InfoTip label={`How the priority of ${c.company_name} is computed`} size={13}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.ink0, marginBottom: 6 }}>Priority {p.score}</div>
+          {line("Health gap", p.parts.health, c.health ? `100 - ${c.health.score}` : "health not computed, counted as 50")}
+          {line("Open usage alerts", p.parts.alerts, c.open_alerts === null ? "usage not visible" : `${c.open_alerts} × 15, 3 at most`)}
+          {line("Renewal within 90 days", p.parts.renewal, c.renewal_days !== null ? `contract ends in ${c.renewal_days} days` : "no contract end date")}
+          {line("A program at risk", p.parts.program_risk)}
+          {line("Billed this year", p.parts.revenue, "share of the largest account, 20 at most")}
+          <div style={{ fontSize: 11.5, color: COLORS.ink3, marginTop: 6, lineHeight: 1.45 }}>
+            Churn risk is high when health is below 40, or below 70 with a renewal within 90 days.
           </div>
-        }
-      />
+        </InfoTip>
+      </div>
+      {c.churn_risk === "high" && <div style={SUB}>Churn risk</div>}
     </div>
   );
 }

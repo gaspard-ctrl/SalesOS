@@ -14,15 +14,28 @@ import { SECTION_DEFINITIONS, type ClientFieldValue, type ClientFields, type Ref
 
 const MANUAL_OVERRIDE_MIN_CONFIDENCE = 0.7;
 
+// Texte comparé sans les écarts de forme qui ne changent pas le sens : casse,
+// espaces multiples, séparateur de milliers ("1680 EUR" = "1,680 EUR"),
+// ponctuation finale. Une reformulation de ce type n'est pas un changement
+// (elle relançait le coach brief et polluait le "What's new").
+function normalizeText(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/(\d)[\s,.\u202f\u00a0](?=\d{3}(?!\d))/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/[.;,!]+$/, "");
+}
+
 // Normalise une valeur pour comparaison stable (arrays triés, objets via JSON).
 function normalizeForCompare(value: unknown): string {
   if (value == null) return "";
   if (Array.isArray(value)) {
-    const items = value.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v).trim().toLowerCase()));
+    const items = value.map((v) => (typeof v === "object" ? JSON.stringify(v) : normalizeText(String(v))));
     return JSON.stringify([...items].sort());
   }
   if (typeof value === "object") return JSON.stringify(value);
-  return String(value).trim().toLowerCase();
+  return normalizeText(String(value));
 }
 
 function isEmpty(value: unknown): boolean {

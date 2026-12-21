@@ -171,6 +171,21 @@ export const CUTOVER_SETTINGS = {
     description:
       "Sales Coach (plan llm-cost-reduction, S1): the coaching analysis, the recap and the call facts of a meeting share the transcript through Anthropic's prompt cache (same tools and system declared in the three calls, transcript in a cached block). The recap and the call facts start once the analysis has started answering, a few seconds later than before. Only when the three calls use the same model. off = the three calls as before, in parallel, each with its own prompt.",
   },
+  client_refresh_mode: {
+    values: ["full", "incremental"],
+    default: "incremental",
+    live: [],
+    description:
+      "How the weekly client refresh re-reads an account (plan llm-cost-reduction). incremental = the AI gets the current client page plus only what arrived since the last extraction (new meetings, emails, notes, calls, Slack), and returns only what that adds or contradicts; nothing new = no AI call at all. A full re-read still happens at enrichment, merge, meeting removal, new company, 'Detect programs', and at the first new activity after a quarter without one. full = the previous behavior, everything is re-read at every refresh with activity. Needs the migration clients_incremental_refresh.sql (full until then).",
+  },
+  platform_adoption: {
+    values: ["off", "shadow", "on"],
+    // "on" par défaut depuis le 2026-12-11 (décision d'Arthur).
+    default: "on",
+    live: ["on"],
+    description:
+      "Platform usage in the client pages (plan csm-metrics-adoption). off = nothing is collected from the platform API nor shown. shadow = nightly and weekly collection, Usage tab, pillars and usage alerts visible to admins only, the health score stays the relationship score (the score with usage is shown next to it for comparison). on = Health = 40% Relationship + 40% Usage + 20% Satisfaction for everyone, Usage tab visible to all. The nightly run only updates usage figures (no AI, no health change); scores and health are recomputed on Mondays, or for one client with Refresh or Refresh usage. A change of this setting shows on the pages right away.",
+  },
   sales_coach_no_deal_alerts: {
     values: ["test", "on"],
     default: "test",

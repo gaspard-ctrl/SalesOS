@@ -40,13 +40,16 @@ import { callUpdatesTools } from "@/lib/chat/tools/call-updates";
 import { closedLostTools } from "@/lib/chat/tools/closed-lost";
 import { aiUsageTools } from "@/lib/chat/tools/ai-usage";
 import { meetingCoverageTools } from "@/lib/chat/tools/meeting-coverage";
+import { clientAdoptionTools } from "@/lib/chat/tools/client-adoption";
+import { portfolioPrioritiesTools } from "@/lib/chat/tools/portfolio-priorities";
+import { platformCompaniesTools } from "@/lib/chat/tools/platform-companies";
 import type { ToolModule } from "@/lib/chat/tools/types";
 import { WRITE_TOOLS } from "@/lib/chat/tools/registry";
 import type { AgentSourceKey } from "./sources";
 
 const MODULES_BY_SOURCE: Record<AgentSourceKey, ToolModule[]> = {
   hubspot: [hubspotTools, salesActivityTools, lostDealsTools, dealQualificationTools, pipelineSyncTools, meetingAnnouncementsTools, accountMeetingsTools, pipelineReviewTools, callUpdatesTools, closedLostTools, meetingCoverageTools],
-  clients: [clientsTools],
+  clients: [clientsTools, clientAdoptionTools, portfolioPrioritiesTools, platformCompaniesTools],
   revenue: [billingTools, revenueKpisTools, invoicesTools, revenuePlanTools, teamPotTools],
   claap: [claapTools, accountMeetingsTools, callUpdatesTools, meetingCoverageTools],
   slack: [slackTools, slackFeedsTools, meetingAnnouncementsTools],

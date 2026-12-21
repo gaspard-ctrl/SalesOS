@@ -6,6 +6,7 @@
 // pour voir d'où il vient et afficher une pastille de confiance.
 
 import type { ClientTier } from "./tier";
+import type { ClientAdoption } from "./adoption-types";
 import { DEAL_ORIGINS } from "@/lib/leads/origin";
 
 export type ClientFieldSource =
@@ -583,6 +584,9 @@ export type HealthDriver = {
   // Signal non noté parce qu'une source n'a pas pu être lue (raison affichée).
   skipped?: string | null;
   source?: HealthDriverSource | null;
+  // Signal "tone" depuis le 2026-12-11 : il ne donne plus de points, il pèse
+  // 30 % de Relationship avec cette note sur 100 (null = pas de ton lisible).
+  tone_score?: number | null;
 };
 export type HealthPhase = {
   key: "onboarding" | "running" | "renewal";
@@ -597,9 +601,49 @@ export type HealthPhase = {
 export type HealthTone = {
   label: "positive" | "neutral" | "negative";
   reason: string;
+  // Note du ton sur 100 (2026-12-11), dans la bande de son label : positive
+  // 70-100, neutral 45-69, negative 0-44. Absente sur les anciens jugements :
+  // 85 / 60 / 20 selon le label.
+  score?: number | null;
   meetings: Array<{ recording_id: string; title: string | null; date: string | null; url?: string | null }>;
+  // Emails entrants du client lus avec les meetings (2026-12-11).
+  emails?: Array<{ date: string | null; subject: string | null }>;
+};
+// Pilier du health composé (lib/clients/health-compose.ts) : Relationship (le
+// score des 6 signaux ci-dessus), Usage (Activation + Retention) et
+// Satisfaction, issus de l'usage plateforme (clients.adoption). Un pilier sans
+// donnée a un score null et son poids est redistribué sur les autres.
+export type HealthPillar = {
+  key: "relationship" | "usage" | "satisfaction";
+  label: string;
+  score: number | null;
+  // Poids nominal (0.4 / 0.4 / 0.2) et poids effectif après redistribution.
+  weight: number;
+  effective_weight: number;
+  // Points apportés au score final (score x poids effectif).
+  contribution: number | null;
+  // Pourquoi le pilier n'est pas noté.
+  skipped?: string | null;
+  // Résumé d'une ligne ("Activation 78 · Retention 58").
+  note?: string | null;
 };
 export type Health = HealthSnapshot & {
+  // Modèle du score :
+  //   relationship : la relation seule (réglage platform_adoption = off, ou
+  //                  calcul d'avant l'usage plateforme) ;
+  //   shadow       : score = relation, piliers calculés pour comparaison
+  //                  (blended_score) ;
+  //   blended      : score = 40 % Relationship + 40 % Usage + 20 % Satisfaction.
+  model?: "relationship" | "shadow" | "blended";
+  // Score de la relation seule : 70 % engagement (base 50 + points des 5
+  // signaux d'échanges) + 30 % ton des échanges (2026-12-11).
+  relationship_score?: number;
+  relationship_parts?: { engagement: number; tone: number | null; tone_weight: number };
+  // Mode shadow : ce que serait le score avec l'usage.
+  blended_score?: number | null;
+  pillars?: HealthPillar[];
+  composed_at?: string;
+  adoption_computed_at?: string | null;
   trend?: "up" | "down" | "stable";
   // Drivers qui ont bougé le score (points ≠ 0), triés par impact : chips de la
   // carte. `drivers` (texte seul) reste pour l'historique et les anciens consommateurs.
@@ -623,6 +667,10 @@ export type Health = HealthSnapshot & {
   // (null si la génération échoue ou pas de signal). Pas stockée dans les
   // snapshots d'historique, c'est une lecture du moment présent.
   summary?: string | null;
+  // Score au moment où la phrase a été écrite : elle n'est refaite que s'il y a
+  // du nouveau ou si le score s'en éloigne (run-refresh.ts). null = l'IA n'a pas
+  // répondu, la phrase vient des dates : refaite au prochain refresh.
+  summary_score?: number | null;
   // "ai" : rédigée par l'IA et contrôlée en code ; "facts" : écrite par le code
   // à partir des dates (IA indisponible, ou phrase rejetée par le contrôle).
   summary_source?: "ai" | "facts";
@@ -656,6 +704,11 @@ export type Insights = {
   // La liste complète reste dans fields_json.history.points_de_vigilance.
   watch_points?: string[];
   observations?: string[];
+  // Next step HubSpot lu à la génération : s'il change, les actions sont refaites.
+  hubspot_next_step?: string | null;
+  // La dernière génération a échoué (ex. crédit IA épuisé) alors qu'il y avait
+  // du nouveau : actions précédentes gardées, refaites au prochain refresh.
+  retry?: boolean;
 };
 
 // Catégorie attribuée par le ranking IA (Haiku) pour ne garder que les news
@@ -696,6 +749,9 @@ export type News = {
   errors?: string[];
   // Articles écartés comme bruit au dernier passage (info "N ignored").
   ignored_count?: number;
+  // Articles déjà jugés par l'IA (clé de titre), gardés ou écartés : ils ne
+  // sont pas rejugés au refresh suivant.
+  judged_keys?: string[];
 };
 
 // ── Refresh report (bouton "Actualiser" + cron) ──────────────────────────────
@@ -718,6 +774,12 @@ export type ProgramChange = {
 export type RefreshReport = {
   refreshed_at: string;
   trigger?: "manual" | "cron";
+  // Lecture des fields et programmes (refresh incrémental, 2026-12-11) :
+  // full = tout le compte relu, incremental = fiche + nouveautés depuis `since`,
+  // none = rien de nouveau qui déclenche une extraction.
+  extraction?: { mode: "full" | "incremental" | "none"; reason?: string | null; since?: string | null; prompt_chars?: number | null };
+  // Étapes IA lancées à ce refresh. Vide = rien de nouveau, aucun appel IA.
+  ai_steps?: string[];
   health_before: number | null;
   health_after: number | null;
   new_activity_count: number;
@@ -1140,6 +1202,9 @@ export type ClientRow = {
   coach_brief_generated_at: string | null;
   health: Health | null;
   health_history: HealthSnapshot[];
+  // Usage plateforme : chiffres chaque nuit, scores le lundi (lib/platform/sync.ts). Absente tant
+  // que la migration platform_adoption.sql n'est pas appliquée.
+  adoption?: ClientAdoption | null;
   insights: Insights | null;
   news: News | null;
   discovered_claap_recordings: DiscoveredRecording[];

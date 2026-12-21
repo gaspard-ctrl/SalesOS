@@ -120,14 +120,15 @@ export type ClientEnrichmentContext = {
 
 export async function loadClientContext(
   dealId: string,
-  opts?: { confirmedRecordingIds?: string[]; excludeRecordingIds?: string[]; accountCompanyIds?: string[]; extraDealIds?: string[] },
+  opts?: { confirmedRecordingIds?: string[]; excludeRecordingIds?: string[]; accountCompanyIds?: string[]; accountDomains?: Array<string | null>; extraDealIds?: string[] },
 ): Promise<ClientEnrichmentContext> {
   // includeCompanyActivities : on compte aussi l'activité associée à la
   // company (emails/meetings d'intro logués au niveau compte ou contacts mais
   // pas au deal), sinon le health rate ces touchpoints et sur-estime le
   // silence. includeLinkedDeals : idem pour le deal Customer Success où vit le
   // suivi post-signature et les autres deals du compte. accountCompanyIds :
-  // companies rattachées au compte (clients.account_companies). extraDealIds :
+  // companies rattachées au compte (clients.account_companies), accountDomains :
+  // leurs domaines (un contact chez elles est un contact du client). extraDealIds :
   // deals des fiches absorbées par une fusion (clients.merged_deal_ids). Dédup
   // deal/company/liés gérée dans fetchDealContext. Les meetings Claap attendent
   // la liste des deals liés (requête rapide).
@@ -161,7 +162,7 @@ export async function loadClientContext(
   const confirmedIds = opts?.confirmedRecordingIds;
   const extras = await (confirmedIds
     ? fetchClaapRecordingsByIds(confirmedIds, alreadyIndexed)
-    : discoverExtraClaapMeetings(deal, new Set([...alreadyIndexed, ...excluded]))
+    : discoverExtraClaapMeetings(deal, new Set([...alreadyIndexed, ...excluded]), opts?.accountDomains)
   ).catch((e) => {
     console.warn(`[clients/context] Claap meetings load failed:`, e instanceof Error ? e.message : e);
     sourceErrors.claap = "Claap could not be searched for new meetings";

@@ -3,6 +3,10 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { fetchHubspotDealFields } from "@/lib/clients/hubspot-fields";
 import { upgradePrograms } from "@/lib/clients/programs";
+import { composeHealth, previousScoreOf } from "@/lib/clients/health-compose";
+import { loadAdoptionMode } from "@/lib/platform/mode";
+import type { ClientAdoption } from "@/lib/clients/adoption-types";
+import type { Health, HealthSnapshot, News } from "@/lib/clients/types";
 import type { ClientProgram } from "@/lib/clients/types";
 
 export const dynamic = "force-dynamic";
@@ -53,6 +57,23 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   // Programmes stockés avant les champs par type : lus au nouveau format.
   data.programs = upgradePrograms(data.programs as ClientProgram[] | null | undefined);
+
+  // Health affiché composé à la lecture (formule et réglage platform_adoption du
+  // moment : 70/30 dans la relation, 40/40/20 avec l'usage), pour suivre une
+  // règle changée sans attendre le lundi. Rien n'est écrit, et rien ne bouge en
+  // semaine : la relation et les scores d'usage lus ici sont ceux du lundi.
+  const storedHealth = data.health as Health | null;
+  if (storedHealth && typeof storedHealth.score === "number") {
+    data.health = composeHealth(
+      storedHealth,
+      (data.adoption as ClientAdoption | null | undefined) ?? null,
+      await loadAdoptionMode(),
+      previousScoreOf(storedHealth, data.health_history as HealthSnapshot[] | null),
+    );
+  }
+
+  // Mémoire interne du tri des news (jusqu'à 400 clés) : inutile à l'écran.
+  if (data.news) delete (data.news as News).judged_keys;
 
   // Trace des fusions : la fiche n'affiche que nom / deal / date, pas la row
   // absorbée entière (snapshot, plusieurs dizaines de Ko).

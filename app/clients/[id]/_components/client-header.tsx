@@ -98,6 +98,7 @@ export function ClientHeader({
   hubspotState,
   hubspotUrl,
   actions,
+  showUsage = false,
 }: {
   client: ClientRow;
   isAdmin: boolean;
@@ -110,6 +111,8 @@ export function ClientHeader({
   hubspotState: { status: "ok" | "error" | "unavailable"; count: number };
   hubspotUrl: string | null;
   actions: HeaderActions;
+  // Onglet Usage (usage plateforme visible pour cet utilisateur).
+  showUsage?: boolean;
 }) {
   const done = client.enrichment_status === "done";
   const health = client.health;
@@ -132,6 +135,7 @@ export function ClientHeader({
   const tabs: TabItem[] = [
     { key: "insights", label: "Key insights" },
     { key: "knowledge", label: "Knowledge" },
+    ...(showUsage ? [{ key: "usage", label: "Usage" } satisfies TabItem] : []),
     {
       key: "todo",
       label: "To do",

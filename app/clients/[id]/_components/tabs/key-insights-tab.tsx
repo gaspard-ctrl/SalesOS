@@ -6,6 +6,8 @@ import { BillingCard } from "../billing-card";
 import { NextActionsCard } from "../next-actions-card";
 import { CompanyNewsCard, WatchPoints } from "../side-cards";
 import { KeyDatesCard } from "../key-dates-card";
+import { UsageCard } from "../usage-card";
+import { useClientAdoption } from "../adoption-client";
 
 // Onglet Key insights : la lecture en un coup d'œil, l'actionnable en haut
 // (retour CSM) :
@@ -14,8 +16,11 @@ import { KeyDatesCard } from "../key-dates-card";
 //  2. "j'agis" : à gauche Next actions puis Company news ; à droite Billing
 //     (hauteur naturelle) puis Key dates juste dessous.
 // Plus de What's new ici (doublon avec Knowledge > Recent activity).
+// Usage plateforme visible (réglage platform_adoption) : piliers dans la carte
+// santé, alertes d'usage dans les Watch points, carte Usage en tête de la
+// colonne de droite.
 
-export type ClientTabKey = "insights" | "knowledge" | "todo" | "hubspot";
+export type ClientTabKey = "insights" | "knowledge" | "usage" | "todo" | "hubspot";
 
 export function KeyInsightsTab({
   client,
@@ -28,6 +33,10 @@ export function KeyInsightsTab({
   onUpdated: () => void;
   goTo: (tab: ClientTabKey, anchor?: string) => void;
 }) {
+  const { data: usage, mutate: mutateUsage } = useClientAdoption(client.id);
+  const visible = !!usage?.visible;
+  const adoption = visible ? usage?.adoption ?? null : null;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <HealthHero
@@ -36,7 +45,9 @@ export function KeyInsightsTab({
         clientId={client.id}
         hubspotUrl={hubspotUrl}
         onUpdated={onUpdated}
-        aside={<WatchPoints client={client} />}
+        adoption={adoption}
+        showPillars={visible}
+        aside={<WatchPoints client={client} alerts={visible ? usage?.alerts ?? [] : []} onAlertsChanged={() => void mutateUsage()} />}
       />
 
       {/* Deux colonnes indépendantes : chaque carte prend sa hauteur naturelle
@@ -48,6 +59,7 @@ export function KeyInsightsTab({
           <CompanyNewsCard client={client} onSeeAll={() => goTo("knowledge", "k-news")} />
         </div>
         <div className="ch-col" style={{ gap: 20 }}>
+          {adoption && <UsageCard adoption={adoption} onOpen={() => goTo("usage")} />}
           <BillingCard
             billing={client.billing}
             refreshedAt={client.billing_refreshed_at}

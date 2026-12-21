@@ -69,6 +69,7 @@ export function DataTable<T>({
   skeletonRows = 6,
   footer,
   style,
+  expandedRow,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -87,6 +88,9 @@ export function DataTable<T>({
   skeletonRows?: number;
   footer?: React.ReactNode;
   style?: React.CSSProperties;
+  // Contenu déplié sous une ligne (pleine largeur), null = rien. Optionnel :
+  // sans lui le tableau est inchangé.
+  expandedRow?: (row: T) => React.ReactNode | null;
 }) {
   const lastIndex = React.useRef<number | null>(null);
   const sel = selected ?? new Set<string>();
@@ -188,7 +192,9 @@ export function DataTable<T>({
             ? rows.map((row, i) => {
                 const k = keys[i];
                 const isSel = sel.has(k);
+                const extra = expandedRow ? expandedRow(row) : null;
                 return (
+                  <React.Fragment key={k}>
                   <tr
                     key={k}
                     className={[onRowClick ? "ds-row-clickable" : "", isSel ? "ds-row-selected" : "", activeKey === k ? "ds-row-active" : ""]
@@ -214,6 +220,14 @@ export function DataTable<T>({
                       </td>
                     ))}
                   </tr>
+                  {extra ? (
+                    <tr className="ds-row-expanded">
+                      <td colSpan={colCount} style={{ padding: 0 }}>
+                        {extra}
+                      </td>
+                    </tr>
+                  ) : null}
+                  </React.Fragment>
                 );
               })
             : null}

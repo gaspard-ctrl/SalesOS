@@ -16,6 +16,8 @@ import { KeyInsightsTab, type ClientTabKey } from "./_components/tabs/key-insigh
 import { KnowledgeTab } from "./_components/tabs/knowledge-tab";
 import { TodoTab } from "./_components/tabs/todo-tab";
 import { HubspotCleanerTab } from "./_components/tabs/hubspot-cleaner-tab";
+import { UsageTab } from "./_components/tabs/usage-tab";
+import { useClientAdoption } from "./_components/adoption-client";
 import { AssigneesModal } from "./_components/assignees-modal";
 import { MeetingConfirmationModal } from "./_components/meeting-confirmation-modal";
 import { AnalyzedMeetingsModal } from "./_components/analyzed-meetings-modal";
@@ -30,7 +32,7 @@ import { SlackChannelModal } from "./_components/slack-channel-modal";
 // refresh, modals) ; le contenu vit dans _components/tabs/*.
 
 const HUBSPOT_PORTAL_ID = process.env.NEXT_PUBLIC_HUBSPOT_PORTAL_ID;
-const TAB_KEYS: ClientTabKey[] = ["insights", "knowledge", "todo", "hubspot"];
+const TAB_KEYS: ClientTabKey[] = ["insights", "knowledge", "usage", "todo", "hubspot"];
 
 async function fetcher<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -183,6 +185,8 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
     const url = new URL(window.location.href);
     if (t === "insights") url.searchParams.delete("tab");
     else url.searchParams.set("tab", t);
+    // Vue détaillée des KPI (?view=kpis) : propre à l'onglet Usage.
+    url.searchParams.delete("view");
     // L'ancre ne reste dans l'URL que pour une section de Knowledge (lien
     // partageable). Focus remis à null sinon, pour qu'un retour sur Knowledge
     // ne re-vise pas l'ancre.
@@ -209,6 +213,10 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
     revalidateOnFocus: false,
   });
   const reload = useCallback(() => void mutate(), [mutate]);
+  // Usage plateforme : l'onglet n'existe que s'il est visible pour cet
+  // utilisateur (réglage platform_adoption : admins en shadow, tous en on).
+  const { data: usageView } = useClientAdoption(id);
+  const showUsage = !!usageView?.visible;
 
   // Ancre du lien (#k-contacts…, posée par CoachelloAI) : le navigateur ne peut
   // pas y scroller seul, la section n'existe qu'une fois la fiche chargée.
@@ -360,6 +368,7 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
           todoCount={todo.count}
           hubspotState={hubspot}
           hubspotUrl={hubspotUrl}
+          showUsage={showUsage}
           actions={{
             onRefresh: () => void triggerRefresh(),
             onChangeAssignees: () => setAssigneesMode("change"),
@@ -426,6 +435,12 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
             onDetectPrograms={enriched ? () => void triggerRefresh({ programs: true }) : undefined}
           />
         )}
+        {tab === "usage" &&
+          (showUsage ? (
+            <UsageTab client={client} isAdmin={isAdmin} hubspotUrl={hubspotUrl} />
+          ) : usageView ? (
+            <div style={{ fontSize: 13, color: COLORS.ink3 }}>Platform usage is not available for your account yet.</div>
+          ) : null)}
         {tab === "todo" && (
           <TodoTab
             client={client}

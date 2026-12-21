@@ -195,8 +195,21 @@ function slimHealth(h: ClientRow["health"]) {
     // Tuile "Last touch" de la fiche : répond à "quand a-t-on parlé à X ?".
     last_contact_at: h.last_contact_at ?? null,
     last_contact_source: h.last_contact_source ?? null,
-    tone: h.tone ? { label: h.tone.label, reason: h.tone.reason } : null,
+    tone: h.tone ? { label: h.tone.label, score: h.tone.score ?? null, reason: h.tone.reason } : null,
+    // Relationship = 70 % engagement (base 50 + points des drivers) + 30 % ton (depuis le 2026-12-11).
+    relationship_parts: h.relationship_parts ?? undefined,
     computed_at: h.computed_at,
+    // Health composé avec l'usage plateforme (réglage platform_adoption = on) :
+    // les drivers ci-dessus n'expliquent que le pilier Relationship. En mode
+    // shadow, le score reste la relation seule et les piliers ne sont pas exposés ici.
+    ...(h.model === "blended" && h.pillars?.length
+      ? {
+          model: "blended",
+          relationship_score: h.relationship_score ?? null,
+          pillars: h.pillars.map((p) => ({ pillar: p.label, score: p.score, weight: p.effective_weight })),
+          usage_detail: "Health = 40% Relationship + 40% Usage + 20% Satisfaction. Détail de l'usage et des alertes : get_client_adoption.",
+        }
+      : {}),
   };
 }
 
@@ -234,6 +247,7 @@ function slimRefreshReport(r: ClientRow["last_refresh_report"]) {
   if (!r) return null;
   return {
     refreshed_at: r.refreshed_at,
+    extraction: r.extraction ?? null,
     trigger: r.trigger ?? null,
     health_before: r.health_before,
     health_after: r.health_after,

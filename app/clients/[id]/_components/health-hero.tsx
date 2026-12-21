@@ -1,13 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { Activity, AlertTriangle, Info, TrendingDown, TrendingUp } from "lucide-react";
+import { Activity, AlertTriangle, TrendingDown, TrendingUp } from "lucide-react";
 import { COLORS } from "@/app/clients/_components/theme";
-import type { Health, HealthDriver, HealthSnapshot } from "@/lib/clients/types";
+import { bySeverity, type ClientAdoption } from "@/lib/clients/adoption-types";
+import type { Health, HealthDriver, HealthPillar, HealthSnapshot } from "@/lib/clients/types";
 import { EditableText } from "./editable";
 import { patchContent } from "./content-client";
 import { Eyebrow, HEALTH_STYLE, Tag, daysAgo, fmtDay } from "./ui";
 import { HealthBreakdownModal, sourceHref } from "./health-breakdown-modal";
+import { InfoTip } from "./info-tip";
+import { HealthTip, PillarTip, ScoreBar, scoreColor } from "./score-explain";
 
 // Carte "Client health" en tête de Key insights, teintée de la couleur du
 // statut. À gauche : phase du compte, score en 56 px (cliquable : popup du
@@ -17,6 +20,12 @@ import { HealthBreakdownModal, sourceHref } from "./health-breakdown-modal";
 // source cliquable). À droite (`aside`) : les watch points. Une source
 // illisible au calcul est signalée ici (data_gaps), jamais confondue avec une
 // absence d'activité.
+
+// Usage plateforme (2026-12-11) : quand le health est composé et visible pour
+// l'utilisateur (réglage platform_adoption), les signaux en ligne laissent la
+// place aux trois piliers Relationship / Usage / Satisfaction, chacun avec sa
+// barre et un bouton (i) qui détaille son calcul au survol. Le (i) du score
+// détaille la formule 40 / 40 / 20.
 
 // Réexporté pour client-header (le badge santé du header).
 export { HEALTH_STYLE };
@@ -137,6 +146,56 @@ function Sparkline({ history, color }: { history: HealthSnapshot[]; color: strin
   );
 }
 
+// Ligne sous une barre (maquette "Validated v2") : ce qui tire le pilier vers
+// le bas, le même texte que dans les points de vigilance. Relationship : le
+// signal qui coûte le plus ; Usage et Satisfaction : l'alerte déclenchée.
+function pillarAlert(p: HealthPillar, health: Health, adoption: ClientAdoption | null | undefined): { text: string; tone: string } | null {
+  if (p.key === "relationship") {
+    const worst = (health.breakdown ?? [])
+      .filter((d) => (d.points ?? 0) < 0 || (d.signal === "tone" && d.impact === "negative"))
+      .sort((a, b) => (a.points ?? 0) - (b.points ?? 0))[0];
+    return worst ? { text: worst.label, tone: COLORS.warn } : null;
+  }
+  const themes = p.key === "usage" ? ["activation", "retention"] : ["satisfaction"];
+  const c = (adoption?.criteria ?? []).filter((x) => x.status === "triggered" && themes.includes(x.theme)).sort(bySeverity)[0];
+  if (!c) return null;
+  return { text: `${c.label}${c.detail ? `: ${c.detail.replace(/\.$/, "")}` : ""}`, tone: c.severity === "high" ? COLORS.err : COLORS.warn };
+}
+
+function PillarBars({ health, adoption }: { health: Health; adoption: ClientAdoption | null | undefined }) {
+  const pillars: HealthPillar[] = health.pillars ?? [];
+  return (
+    <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 10, maxWidth: 620 }}>
+      <div style={{ fontSize: 12.5, color: COLORS.ink3, lineHeight: 1.45 }}>
+        Health = 40% Relationship + 40% Usage + 20% Satisfaction. A source that cannot be read never costs points.
+      </div>
+      {pillars.map((p) => {
+        const alert = pillarAlert(p, health, adoption);
+        return (
+        <div key={p.key}>
+          <div style={{ display: "grid", gridTemplateColumns: "132px minmax(80px, 1fr) 30px 22px", alignItems: "center", gap: 10 }}>
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: COLORS.ink0, whiteSpace: "nowrap" }}>
+              {p.label}
+              <span style={{ fontSize: 11, fontWeight: 500, color: COLORS.ink3, marginLeft: 6 }}>{Math.round(p.weight * 100)}%</span>
+            </span>
+            <ScoreBar score={p.score} height={8} />
+            <span style={{ fontSize: 15, fontWeight: 700, textAlign: "right", color: scoreColor(p.score), fontVariantNumeric: "tabular-nums" }}>{p.score ?? "-"}</span>
+            <InfoTip label={`How ${p.label} is computed`}>
+              <PillarTip pillar={p} health={health} adoption={adoption} />
+            </InfoTip>
+          </div>
+          {p.score === null && p.skipped ? (
+            <div style={{ fontSize: 12, color: COLORS.ink3, marginTop: 3, paddingLeft: 142, lineHeight: 1.4 }}>{p.skipped} Its weight goes to the other pillars.</div>
+          ) : alert ? (
+            <div style={{ fontSize: 12.5, color: alert.tone, marginTop: 3, paddingLeft: 142, lineHeight: 1.4 }}>{alert.text}</div>
+          ) : null}
+        </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function HealthHero({
   health,
   history,
@@ -144,6 +203,8 @@ export function HealthHero({
   hubspotUrl,
   onUpdated,
   aside,
+  adoption,
+  showPillars = false,
 }: {
   health: Health | null;
   history: HealthSnapshot[];
@@ -152,6 +213,10 @@ export function HealthHero({
   onUpdated: () => void;
   // Panneau de droite de la carte (watch points).
   aside?: React.ReactNode;
+  // Usage plateforme stocké (clients.adoption), pour le détail des piliers.
+  adoption?: ClientAdoption | null;
+  // Piliers visibles pour cet utilisateur (réglage platform_adoption).
+  showPillars?: boolean;
 }) {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const st = health ? HEALTH_STYLE[health.label] : null;
@@ -192,9 +257,14 @@ export function HealthHero({
     );
   }
 
-  // Delta vs le snapshot précédent (le dernier de l'historique est le courant).
-  const prev = history.length >= 2 ? history[history.length - 2]?.score : null;
+  // Delta vs le snapshot précédent. Le dernier de l'historique est le refresh
+  // courant, sauf si le score a bougé depuis (compte plateforme relié, Refresh usage) :
+  // on compare alors à ce dernier refresh.
+  const last = history[history.length - 1];
+  const prevSnap = last && last.score !== health.score ? last : history.length >= 2 ? history[history.length - 2] : null;
+  const prev = prevSnap?.score ?? null;
   const delta = prev != null ? health.score - prev : null;
+  const pillarsOn = showPillars && (health.pillars?.length ?? 0) > 0;
   const drivers = inferDrivers(health).slice(0, MAX_DRIVERS);
   const gaps = health.data_gaps ?? [];
 
@@ -235,24 +305,26 @@ export function HealthHero({
             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                 <span style={{ fontSize: 15, fontWeight: 700, color: st.fg }}>{st.label}</span>
-                <button
-                  type="button"
-                  onClick={() => setBreakdownOpen(true)}
-                  aria-label="How is this computed?"
-                  title="How is this computed?"
-                  style={{ background: "none", border: 0, padding: 2, cursor: "pointer", color: COLORS.ink3, display: "inline-flex" }}
-                >
-                  <Info size={14} />
-                </button>
+                <InfoTip label="How the health score is computed">
+                  {pillarsOn ? <HealthTip health={health} /> : <HealthTip health={{ ...health, pillars: undefined }} />}
+                  <button type="button" className="ch-link" style={{ fontSize: 12, marginTop: 8 }} onClick={() => setBreakdownOpen(true)}>
+                    Open the full breakdown
+                  </button>
+                </InfoTip>
               </span>
               {delta !== null && delta !== 0 ? (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12.5, fontWeight: 600, color: delta > 0 ? COLORS.ok : COLORS.err }}>
                   {delta > 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />}
-                  {delta > 0 ? `+${delta}` : delta} since last refresh
+                  {delta > 0 ? `+${delta}` : delta} since {prevSnap ? fmtDay(prevSnap.computed_at) : "last refresh"}
                 </span>
               ) : delta === 0 ? (
                 <span style={{ fontSize: 12.5, color: COLORS.ink3 }}>Stable since last refresh</span>
               ) : null}
+              {pillarsOn && health.model === "shadow" && typeof health.blended_score === "number" && (
+                <span style={{ fontSize: 12, color: COLORS.info, fontWeight: 600 }} title="Shadow mode: usage is computed but not counted in the score yet (setting platform_adoption)">
+                  With usage: {health.blended_score} · shadow mode
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -282,7 +354,9 @@ export function HealthHero({
         </div>
       )}
 
-      {drivers.length > 0 && (
+      {pillarsOn && <PillarBars health={health} adoption={adoption} />}
+
+      {!pillarsOn && drivers.length > 0 && (
         <div style={{ marginTop: "auto", paddingTop: 14, fontSize: 12, lineHeight: 1.6 }}>
           {drivers.map((d, i) => (
             <span key={i}>
@@ -293,7 +367,15 @@ export function HealthHero({
         </div>
       )}
 
-      {breakdownOpen && <HealthBreakdownModal health={health} hubspotUrl={hubspotUrl} onClose={() => setBreakdownOpen(false)} />}
+      {breakdownOpen && (
+        <HealthBreakdownModal
+          health={health}
+          hubspotUrl={hubspotUrl}
+          adoption={pillarsOn ? adoption : null}
+          showPillars={pillarsOn}
+          onClose={() => setBreakdownOpen(false)}
+        />
+      )}
     </>,
   );
 }

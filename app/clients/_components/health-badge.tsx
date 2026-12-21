@@ -4,7 +4,7 @@ import type { HealthLabel } from "@/lib/clients/types";
 // Accepte un Health complet (fiche) ou sa version compacte (vue portefeuille).
 type HealthLike = { label: HealthLabel; score?: number | null; drivers?: string[] };
 
-const STYLE: Record<HealthLabel, { fg: string; bg: string; dot: string; label: string }> = {
+export const HEALTH_STYLE: Record<HealthLabel, { fg: string; bg: string; dot: string; label: string }> = {
   green: { fg: COLORS.ok, bg: COLORS.okBg, dot: COLORS.ok, label: "Healthy" },
   yellow: { fg: COLORS.warn, bg: COLORS.warnBg, dot: COLORS.warn, label: "Needs attention" },
   red: { fg: COLORS.err, bg: COLORS.errBg, dot: COLORS.err, label: "At risk" },
@@ -38,7 +38,7 @@ export function HealthBadge({ health, compact = false }: { health: HealthLike | 
       </span>
     );
   }
-  const s = STYLE[health.label];
+  const s = HEALTH_STYLE[health.label];
   return (
     <span
       style={{

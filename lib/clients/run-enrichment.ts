@@ -1,4 +1,5 @@
 import { db } from "../db";
+import { ensureClientLogo } from "./logos";
 import { logUsage } from "../log-usage";
 import { withAnthropicRetry } from "../anthropic-retry";
 import { loadClientContext, renderClientContextForPrompt } from "./context";
@@ -18,6 +19,9 @@ import { rankClientNews } from "./rank-news";
 import { getClientBilling } from "./billing-link";
 import { mergedDealIdsOf } from "./merge";
 import { computeHealth, computeInsights } from "./health";
+import { composeHealth } from "./health-compose";
+import type { ClientAdoption } from "./adoption-types";
+import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
@@ -107,6 +111,7 @@ export async function runClientEnrichment(
       confirmedRecordingIds: confirmed && confirmed.length > 0 ? confirmed : undefined,
       excludeRecordingIds: declined.length > 0 ? declined : undefined,
       accountCompanyIds,
+      accountDomains: ((row.account_companies as AccountCompany[] | null | undefined) ?? []).map((c) => c.domain),
       // Deals des fiches absorbées par une fusion (cf. merge.ts).
       extraDealIds: mergedDealIdsOf(row),
     });
@@ -330,15 +335,21 @@ export async function runClientEnrichment(
     const closedwonAt = (row.closedwon_at as string | null) ?? ctx.deal?.close_date ?? null;
     const contractEndDate = dealFields?.contract_end_date ?? null;
     const kickoff = fieldsForInsights.planning?.kickoff_envisage_le?.value;
-    const health = computeHealth(ctx, Number.isFinite(previousScore) ? previousScore : null, {
-      closedwonAt,
-      kickoffDate: typeof kickoff === "string" ? kickoff : null,
-      contractEndDate,
-      contractEndField: fieldsForInsights.planning?.fin_contrat_le,
-      news: newsForHealth,
-      tone: toneRes.tone,
-      toneError: toneRes.error,
-    });
+    const prevForTrend = Number.isFinite(previousScore) ? previousScore : null;
+    const health = composeHealth(
+      computeHealth(ctx, prevForTrend, {
+        closedwonAt,
+        kickoffDate: typeof kickoff === "string" ? kickoff : null,
+        contractEndDate,
+        contractEndField: fieldsForInsights.planning?.fin_contrat_le,
+        news: newsForHealth,
+        tone: toneRes.tone,
+        toneError: toneRes.error,
+      }),
+      (row.adoption as ClientAdoption | null | undefined) ?? null,
+      await loadAdoptionMode(),
+      prevForTrend,
+    );
     // Reco IA (anglais, orientée closed-won). En échec : les précédentes si la
     // fiche en avait (re-run), sinon les règles.
     let insights: Insights;
@@ -390,6 +401,12 @@ export async function runClientEnrichment(
     updatePayload.health_history = trimmedHistory;
     updatePayload.insights = insights;
     updatePayload.last_health_run_at = new Date().toISOString();
+    // Lecture complète du compte : point de départ du refresh incrémental
+    // (colonnes de la migration clients_incremental_refresh.sql, si appliquée).
+    if ("fields_extracted_at" in row) {
+      updatePayload.fields_extracted_at = updatePayload.last_health_run_at;
+      updatePayload.full_extracted_at = updatePayload.last_health_run_at;
+    }
 
     const { error: updateErr } = await db.from("clients").update(updatePayload).eq("id", clientId);
     if (updateErr) {
@@ -399,6 +416,8 @@ export async function runClientEnrichment(
       // pour basculer en "error" avec le message visible sur la fiche.
       throw new Error(`final update failed: ${updateErr.message}`);
     }
+    // Rattrapage si l'import n'a pas trouvé de logo (best-effort, une seule fois).
+    await ensureClientLogo(clientId);
 
     // DM Slack à l'owner (best-effort) : la fiche est prête, il peut aller
     // compléter les infos manquantes. Idempotent via owner_notified_at — un

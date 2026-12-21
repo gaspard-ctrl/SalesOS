@@ -1770,65 +1770,213 @@ select.ds-input {
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(40, 30, 20, 0.08);
 }
-/* Cartes de chiffres de la liste : cliquables = filtre rapide. */
-.ch-kpi {
+/* Vues et filtres rapides de /clients : du texte, souligné quand il est actif. */
+.ch-views,
+.ch-quick {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 128px;
-  padding: 12px 16px 14px;
-  border-radius: 12px;
-  background: var(--c-bg-card);
-  border: 1px solid var(--c-line);
-  text-align: left;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
+.ch-views button,
+.ch-quick button {
+  border: 0;
+  background: none;
+  padding: 10px 0;
   font: inherit;
-  color: inherit;
-}
-button.ch-kpi {
-  cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-button.ch-kpi:hover {
-  border-color: var(--c-line-strong);
-  box-shadow: 0 1px 3px rgba(40, 30, 20, 0.06);
-}
-button.ch-kpi:disabled {
-  cursor: default;
-  box-shadow: none;
-}
-.ch-kpi[aria-pressed="true"] {
-  border-color: var(--c-ink-0);
-  box-shadow: inset 0 0 0 1px var(--c-ink-0);
-}
-.ch-kpi-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--c-ink-3);
+  font-size: 13px;
+  color: var(--c-ink-2);
   white-space: nowrap;
+  cursor: pointer;
 }
-.ch-kpi-value {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1;
+.ch-quick b {
+  margin-left: 3px;
+  font-weight: 500;
   color: var(--c-ink-0);
   font-variant-numeric: tabular-nums;
 }
-.ch-kpi-warn {
-  background: var(--ch-warn-tint);
-  border-color: var(--ch-warn-line);
+.ch-views button:hover,
+.ch-quick button:hover {
+  color: var(--c-ink-0);
 }
-.ch-kpi-warn .ch-kpi-value {
-  color: var(--c-warn);
+.ch-views button[aria-pressed="true"],
+.ch-quick button[aria-pressed="true"] {
+  color: var(--c-ink-0);
+  font-weight: 600;
 }
-.ch-kpi-err {
-  background: #fdf3f3;
-  border-color: #f5d0d0;
+.ch-quick button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px 0 var(--c-ink-0);
 }
-.ch-kpi-err .ch-kpi-value {
-  color: var(--c-err);
+.ch-views button:focus-visible,
+.ch-quick button:focus-visible,
+.ch-acc-programs:focus-visible,
+.ch-tier-text:focus-within {
+  outline: 2px solid var(--ch-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Liste /clients (accounts-table.tsx), table calme : lignes fines, pas de
+   carte ni de pastille. Sous la largeur minimale : défilement horizontal,
+   colonne compte collante. Avec usage = colonne Credits used en plus. */
+.ch-acc-table {
+  --acc-cols: minmax(232px, 1.5fr) minmax(252px, 1.1fr) 84px 120px minmax(176px, 1.8fr) 96px 90px;
+  min-width: 1050px;
+}
+.ch-acc-table[data-usage="true"] {
+  --acc-cols: minmax(232px, 1.5fr) minmax(252px, 1.1fr) 84px 108px 120px minmax(176px, 1.8fr) 96px 90px;
+  min-width: 1158px;
+}
+.ch-acc-grid {
+  display: grid;
+  grid-template-columns: var(--acc-cols);
+  align-items: start;
+}
+.ch-acc-grid > :last-child {
+  padding-right: 0 !important;
+}
+.ch-acc-head {
+  background: var(--c-bg-card);
+}
+/* Flèche de tri : seulement sur la colonne triée, ou au survol. */
+.ch-acc-head .ds-th-sort:not(:hover):not(:focus-visible) .lucide-arrow-up-down {
+  visibility: hidden;
+}
+.ch-acc-row {
+  background: var(--c-bg-card);
+  border-top: 1px solid var(--c-line);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+.ch-acc-row:hover {
+  background: #fbfaf7;
+}
+.ch-acc-row.ch-acc-sub {
+  background: var(--c-bg-soft);
+}
+.ch-acc-row.ch-acc-sub:hover {
+  background: #f3f0ea;
+}
+.ch-acc-row.ch-acc-await {
+  align-items: center;
+}
+.ch-acc-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  align-self: stretch;
+  background: inherit;
+}
+.ch-acc-await .ch-acc-sticky {
+  align-self: center;
+}
+/* Pastilles de la table, seulement quand une action est attendue : meetings à
+   confirmer (avant toute analyse) ou, en petit sous le score, compte de la
+   plateforme à relier. */
+.ch-acc-confirm {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--ch-primary);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ch-acc-row:hover .ch-acc-confirm {
+  background: var(--ch-primary-dark);
+}
+.ch-acc-confirm.ch-acc-confirm-sm {
+  margin-top: 5px;
+  padding: 1px 10px;
+  font-size: 12px;
+  text-decoration: none;
+}
+/* Flèche des programmes : bouton visible au repos, foncé une fois ouvert. La
+   zone de clic couvre toute la hauteur de la ligne, pour ne pas ouvrir la
+   fiche en la manquant de peu. */
+.ch-acc-toggle {
+  flex-shrink: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  margin: -12px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.ch-acc-toggle span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--ch-sand);
+  color: var(--c-ink-0);
+  transition: background 0.12s, color 0.12s;
+}
+.ch-acc-toggle svg {
+  transition: transform 0.15s;
+}
+.ch-acc-toggle:hover span {
+  background: #ddd7cc;
+}
+.ch-acc-toggle[aria-expanded="true"] span {
+  background: var(--ch-primary);
+  color: #fff;
+}
+.ch-acc-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.ch-acc-toggle:focus-visible {
+  outline: none;
+}
+.ch-acc-toggle:focus-visible span {
+  outline: 2px solid var(--ch-primary);
+  outline-offset: 2px;
+}
+.ch-acc-programs {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  vertical-align: top;
+}
+.ch-acc-programs:hover,
+.ch-acc-programs[aria-expanded="true"],
+.ch-tier-text:hover,
+.ch-tier-text[data-tier="1"] {
+  color: var(--c-ink-0);
+}
+.ch-acc-programs:hover,
+.ch-tier-text:hover,
+.ch-tier-text[data-tier="none"] {
+  text-decoration: underline;
+  text-decoration-color: var(--c-ink-4);
+  text-underline-offset: 3px;
+}
+.ch-tier-text {
+  position: relative;
+  display: inline-block;
+}
+.ch-tier-text select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 12px;
+}
+/* Détail des scores : le (i) n'apparaît qu'au survol de la ligne. */
+@media (hover: hover) {
+  .ch-acc-row .ch-info-tip:not(:focus-visible):not([aria-expanded="true"]) {
+    opacity: 0;
+  }
+  .ch-acc-row:hover .ch-info-tip {
+    opacity: 1 !important;
+  }
 }
 /* Nom cliquable dans une ligne de texte (AM / CS du header de la fiche). */
 .ch-name-btn {
@@ -2058,7 +2206,9 @@ button.ch-kpi:disabled {
   .ch-chip,
   .ch-check,
   .ch-write,
-  button.ch-kpi {
+  .ch-acc-row,
+  .ch-acc-toggle span,
+  .ch-acc-toggle svg {
     transition: none;
   }
 }
