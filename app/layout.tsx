@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Space_Grotesk } from "next/font/google";
+import { geist, spaceGrotesk } from "./fonts";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -9,9 +9,6 @@ import { Prefetch } from "@/components/prefetch";
 import Sidebar from "@/components/sidebar";
 import { SidebarProvider } from "@/components/sidebar/sidebar-context";
 import { AskWidget } from "@/components/ask-widget";
-
-const geist = Geist({ subsets: ["latin"] });
-const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-chats" });
 
 export const metadata: Metadata = {
   // Onglet du navigateur : "<Page> · CoachelloHQ". Chaque page (ou le layout

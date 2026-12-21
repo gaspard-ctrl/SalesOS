@@ -10,13 +10,10 @@
 
 import * as React from "react";
 import { useUser } from "@clerk/nextjs";
-import { Instrument_Serif, Schibsted_Grotesk } from "next/font/google";
+import { grotesk, serif } from "../fonts/chat-home";
 import { Paperclip, ArrowUp, X, FileText, Loader2 } from "lucide-react";
 import { ToolLogo, type LogoKey } from "./tool-logo";
 import type { ChatAttachment } from "./chat-input-bar";
-
-const serif = Instrument_Serif({ subsets: ["latin"], weight: "400" });
-const grotesk = Schibsted_Grotesk({ subsets: ["latin"], weight: ["400", "500", "600", "700"] });
 
 const ACCENT = "#f01563";
 

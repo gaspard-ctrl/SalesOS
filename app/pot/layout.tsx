@@ -1,9 +1,5 @@
 import type { Metadata } from "next";
-import { DM_Sans, Inter } from "next/font/google";
-
-// Polices de la maquette "The Coachello Pot", limitées à cette page.
-const display = DM_Sans({ subsets: ["latin"], weight: ["500", "600", "700"], variable: "--pot-display" });
-const body = Inter({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--pot-body" });
+import { potBody, potDisplay } from "../fonts/pot";
 
 export const metadata: Metadata = {
   title: "The Coachello Pot",
@@ -11,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function PotLayout({ children }: { children: React.ReactNode }) {
-  return <div className={`${display.variable} ${body.variable}`}>{children}</div>;
+  return <div className={`${potDisplay.variable} ${potBody.variable}`}>{children}</div>;
 }
