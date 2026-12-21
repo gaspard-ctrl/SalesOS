@@ -1,6 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { verifyAnalysisQuotes } from "./analysis-check";
-import { extractCallFacts, loadSpeakerContext, type CallFacts } from "./call-facts";
+import { CALL_FACTS_MODEL_KEY, CALL_FACTS_SYSTEM_PROMPT, DEFAULT_CALL_FACTS_MODEL, callFactsTool, extractCallFacts, loadSpeakerContext, type CallFacts } from "./call-facts";
+import { buildSharedPrompt, cacheTokens, sharedMessages, type SharedPrompt } from "./shared-prompt";
+import { getCutoverSetting } from "../hubspot/cutover";
 import { externalSpoke, parseTurns, type SpeakerContext } from "./call-facts-check";
 import { renderMeetingFacts, wrapPriorContext } from "./meeting-context";
 import { publishClientCall, updatedFieldLabels } from "./call-publish";
@@ -32,6 +34,9 @@ import {
   type AnySalesCoachAnalysis,
 } from "../guides/sales-coach";
 import {
+  DEFAULT_RECAP_MODEL,
+  MEETING_RECAP_SYSTEM_PROMPT,
+  meetingRecapTool,
   generateMeetingRecap,
   resolveAudience,
   sendMeetingRecapSlack,
@@ -134,25 +139,44 @@ export async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(
   isShapeValid: (analysis: T) => boolean;
   usageTag: string;
   label: "prospect" | "client";
+  // Prompt partagé (cache, shared-prompt.ts) : `taskText` = le prompt sans le
+  // meeting ni la transcription, qui sont dans le bloc en cache.
+  shared?: SharedPrompt | null;
+  taskText?: string;
 }): Promise<T> {
   const client = anthropicClient({ timeout: 600_000 });
   let retryReminder = "";
   let lastFailure: "shape" | "lang" | "truncated" = "shape";
+  try {
   for (let attempt = 1; attempt <= MAX_LANG_ATTEMPTS; attempt++) {
-    const msg = await client.messages.stream(withForcedTool({
-      model: args.model,
-      max_tokens: COACHING_MAX_TOKENS,
-      system: args.system,
-      messages: [{ role: "user", content: args.prompt + retryReminder }],
-      tools: [args.tool],
-    }, args.tool.name)).finalMessage();
-    logUsage(args.userId, args.model, msg.usage.input_tokens, msg.usage.output_tokens, args.usageTag);
+    const params = args.shared
+      ? {
+          model: args.model,
+          max_tokens: COACHING_MAX_TOKENS,
+          system: args.shared.system,
+          messages: sharedMessages(args.shared, "coaching", (args.taskText ?? "") + retryReminder),
+          tools: args.shared.tools,
+        }
+      : {
+          model: args.model,
+          max_tokens: COACHING_MAX_TOKENS,
+          system: args.system,
+          messages: [{ role: "user" as const, content: args.prompt + retryReminder }],
+          tools: [args.tool],
+        };
+    const stream = client.messages.stream(withForcedTool(params, args.tool.name));
+    // Premier événement : le prompt est traité et le cache écrit, les deux
+    // autres appels du meeting peuvent partir.
+    if (args.shared && attempt === 1) stream.on("streamEvent", () => args.shared?.markReady());
+    const msg = await stream.finalMessage();
+    logUsage(args.userId, args.model, msg.usage.input_tokens, msg.usage.output_tokens, args.usageTag, cacheTokens(msg.usage));
     if (msg.stop_reason === "max_tokens") {
       lastFailure = "truncated";
       console.warn(`[sales-coach/analyze/${args.id}] ${args.label} output truncated by ${args.model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
       continue;
     }
-    const tb = msg.content.find((b) => b.type === "tool_use");
+    // Bon outil seulement : en prompt partagé, les trois outils sont déclarés.
+    const tb = msg.content.find((b) => b.type === "tool_use" && b.name === args.tool.name);
     // tool_choice auto (Sonnet 5.5) : l'appel d'outil n'est pas garanti, on relance.
     if (!tb || !("input" in tb)) {
       lastFailure = "shape";
@@ -174,6 +198,10 @@ export async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(
       `[sales-coach/analyze/${args.id}] ${args.label} analysis not in ${args.outputLang} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}): "${wrongLang.slice(0, 120)}"`,
     );
     retryReminder = `\n\n${outputLangRetryReminder(args.outputLang)}`;
+  }
+  } finally {
+    // Jamais d'attente inutile des deux autres appels si l'analyse échoue.
+    args.shared?.markReady();
   }
   throw new Error(
     lastFailure === "lang"
@@ -466,9 +494,32 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, o
     let scoreGlobal: number | null = null;
     let recap: MeetingRecap | null = null;
 
+    // Transcript partagé par le cache de prompt entre l'analyse, le recap et
+    // les faits du call (shared-prompt.ts, réglage sales_coach_shared_cache).
+    // Seulement si les trois appels tournent sur le même modèle (le cache est
+    // propre à un modèle).
+    const coachingSpec =
+      audience === "prospect"
+        ? { system: SALES_COACH_SYSTEM_PROMPT, tool: salesCoachTool }
+        : { system: CLIENT_SALES_COACH_SYSTEM_PROMPT, tool: clientSalesCoachTool };
+    const factsModel = await getModelPreference(CALL_FACTS_MODEL_KEY, DEFAULT_CALL_FACTS_MODEL);
+    const sharedSetting = await getCutoverSetting("sales_coach_shared_cache").catch(() => "off" as const);
+    const shared: SharedPrompt | null =
+      sharedSetting === "on" && analyzeModel === (recapModel || DEFAULT_RECAP_MODEL) && analyzeModel === factsModel
+        ? buildSharedPrompt({
+            coaching: coachingSpec,
+            recap: { system: MEETING_RECAP_SYSTEM_PROMPT, tool: meetingRecapTool },
+            callFacts: { system: CALL_FACTS_SYSTEM_PROMPT, tool: callFactsTool(audience === "prospect") },
+            meetingTitle: row.meeting_title,
+            meetingFacts,
+            transcript: transcriptForClaude,
+          })
+        : null;
+
     // Faits donnés par l'interlocuteur (champs HubSpot et note après le call),
     // lus en parallèle du coaching. Ne lève jamais. Client : pas de champ.
     const callFactsP: Promise<CallFacts> = extractCallFacts({
+      shared,
       transcript: transcriptForClaude,
       withFields: audience === "prospect",
       meetingTitle: row.meeting_title,
@@ -509,6 +560,12 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, o
         system: SALES_COACH_SYSTEM_PROMPT,
         tool: salesCoachTool,
         prompt: coachingPrompt,
+        shared,
+        taskText: [
+          wrapPriorContext([renderDealContextForPrompt(snapshot), scoreBlock.trim(), renderPriorAnalyses(priorAnalyses)].filter(Boolean).join("\n\n")),
+          ``,
+          outputLangDirective(outputLang),
+        ].join("\n"),
         outputLang,
         isShapeValid: isProspectAnalysisShapeValid,
         usageTag: "sales_coach_analyze",
@@ -530,6 +587,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, o
         model: recapModel,
         outputLang,
         meetingFacts,
+        shared,
       });
 
       const [coachingResult, recapResult] = await Promise.all([coachingP, recapP]);
@@ -562,6 +620,8 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, o
         system: CLIENT_SALES_COACH_SYSTEM_PROMPT,
         tool: clientSalesCoachTool,
         prompt: clientPrompt,
+        shared,
+        taskText: [wrapPriorContext(renderDealContextForPrompt(snapshot)), ``, outputLangDirective(outputLang)].join("\n"),
         outputLang,
         isShapeValid: isClientAnalysisShapeValid,
         usageTag: "sales_coach_analyze_client",
@@ -580,6 +640,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, o
         model: recapModel,
         outputLang,
         meetingFacts,
+        shared,
       });
 
       const [coachingResult, recapResult] = await Promise.all([coachingP, recapP]);

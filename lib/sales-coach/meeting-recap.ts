@@ -38,6 +38,7 @@ import {
 import type { KunaEntry } from "@/lib/deals/kuna";
 import { normalizeRecapBullets } from "./analysis-check";
 import { wrapPriorContext } from "./meeting-context";
+import { cacheTokens, sharedMessages, type SharedPrompt } from "./shared-prompt";
 
 // Sonnet depuis le 04/12/2026 : sur Haiku 4.5, le récap inventait des faits
 // (programme et effectif d'un meeting précédent, titres de poste transférés à
@@ -266,20 +267,26 @@ export async function generateMeetingRecap(args: {
   outputLang: OutputLang;
   /** Bloc "Faits du meeting" (lib/sales-coach/meeting-context.ts) : date, participants, qui a parlé. */
   meetingFacts?: string | null;
+  /** Prompt partagé avec l'analyse (cache, shared-prompt.ts) : meeting et transcription y sont déjà. */
+  shared?: SharedPrompt | null;
 }): Promise<{ recap: MeetingRecap; usage: { input: number; output: number } }> {
   const model = args.model || DEFAULT_RECAP_MODEL;
+  const audienceLine = `- Audience : ${args.audience === "client" ? "CLIENT (compte existant)" : "PROSPECT (deal en cours)"}`;
+  // Contexte propre au recap (deal, score, analyses précédentes), placé après
+  // le meeting en prompt partagé.
+  const contextSections: string[] = [];
 
   const sections: string[] = [
     `## Meeting à analyser`,
     `- Titre : ${args.meetingTitle ?? "?"}`,
     ...(args.meetingFacts ? [] : [`- Date : ${args.meetingStartedAt ?? "?"}`]),
-    `- Audience : ${args.audience === "client" ? "CLIENT (compte existant)" : "PROSPECT (deal en cours)"}`,
+    audienceLine,
   ];
   if (args.meetingFacts) sections.push("", args.meetingFacts);
 
   if (args.audience === "prospect") {
     const prior = [renderDealContextForPrompt(args.dealSnapshot), renderDealScoreForRecap(args.dealScore), renderPriorAnalysesForRecap(args.priorAnalyses)].filter(Boolean);
-    sections.push("", wrapPriorContext(prior.join("\n\n")));
+    contextSections.push("", wrapPriorContext(prior.join("\n\n")));
   } else if (args.dealSnapshot) {
     // Client : on garde uniquement l'identité (nom du compte, contacts)
     const known: string[] = [`## Compte client`, `- Nom : ${args.dealSnapshot.name || "?"}`];
@@ -290,10 +297,11 @@ export async function generateMeetingRecap(args: {
         known.push(`  - ${name}${c.jobtitle ? ` - ${c.jobtitle}` : ""}`);
       }
     }
-    sections.push("", wrapPriorContext(known.join("\n")));
+    contextSections.push("", wrapPriorContext(known.join("\n")));
   }
 
   sections.push(
+    ...contextSections,
     "",
     `## Transcription du meeting`,
     args.transcript,
@@ -301,6 +309,9 @@ export async function generateMeetingRecap(args: {
     outputLangDirective(args.outputLang),
   );
   const prompt = sections.join("\n");
+  const taskText = [audienceLine, ...contextSections, "", outputLangDirective(args.outputLang)].join("\n");
+  // Le cache n'est lisible qu'une fois l'analyse commencée.
+  if (args.shared) await args.shared.ready;
 
   // Même garde-fou que l'analyse coaching (run-analysis.ts) : un recap dans
   // une autre langue que celle imposée est régénéré, puis refusé. Mieux vaut
@@ -309,22 +320,19 @@ export async function generateMeetingRecap(args: {
   const client = anthropicClient({ timeout: 600_000 });
   let retryReminder = "";
   for (let attempt = 1; attempt <= MAX_LANG_ATTEMPTS; attempt++) {
-    const message = await client.messages.stream(withForcedTool({
-      model,
-      max_tokens: 4000,
-      system: MEETING_RECAP_SYSTEM_PROMPT,
-      messages: [{ role: "user", content: prompt + retryReminder }],
-      tools: [meetingRecapTool],
-    }, "meeting_recap")).finalMessage();
+    const params = args.shared
+      ? { model, max_tokens: 4000, system: args.shared.system, messages: sharedMessages(args.shared, "recap", taskText + retryReminder), tools: args.shared.tools }
+      : { model, max_tokens: 4000, system: MEETING_RECAP_SYSTEM_PROMPT, messages: [{ role: "user" as const, content: prompt + retryReminder }], tools: [meetingRecapTool] };
+    const message = await client.messages.stream(withForcedTool(params, "meeting_recap")).finalMessage();
 
-    logUsage(args.userId, model, message.usage.input_tokens, message.usage.output_tokens, "sales_coach_recap");
+    logUsage(args.userId, model, message.usage.input_tokens, message.usage.output_tokens, "sales_coach_recap", cacheTokens(message.usage));
 
     // Sortie coupée : les dernières sections manqueraient sans que rien ne le dise.
     if (message.stop_reason === "max_tokens") {
       console.warn(`[meeting-recap] output truncated by ${model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
       continue;
     }
-    const toolBlock = message.content.find((b) => b.type === "tool_use");
+    const toolBlock = message.content.find((b) => b.type === "tool_use" && b.name === "meeting_recap");
     // tool_choice auto (Sonnet 5.5) : l'appel d'outil n'est pas garanti, on relance.
     if (!toolBlock || !("input" in toolBlock)) {
       console.warn(`[meeting-recap] no tool call from ${model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);

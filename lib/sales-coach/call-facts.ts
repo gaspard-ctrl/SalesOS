@@ -13,6 +13,7 @@ import { getModelPreference } from "@/lib/models/get-model-preference";
 import { NO_EM_DASH_RULE } from "@/lib/no-em-dash";
 import { checkFacts, checkNextStep, cleanText, parseTurns, type CallFact, type CallNextStep, type RejectedFact, type SpeakerContext } from "./call-facts-check";
 import { outputLangDirective, type OutputLang } from "./language";
+import { cacheTokens, sharedMessages, type SharedPrompt } from "./shared-prompt";
 
 export const CALL_FACTS_MODEL_KEY = "call_facts";
 export const DEFAULT_CALL_FACTS_MODEL = "claude-sonnet-5-5";
@@ -35,7 +36,7 @@ const optionLines = (field: keyof typeof CALL_FIELD_OPTIONS) =>
     .map(([k, o]) => `    - ${k} : ${o.when}`)
     .join("\n");
 
-const SYSTEM_PROMPT = `Tu lis la transcription d'un call de Coachello (coaching humain et AI Role-Play pour les entreprises) et tu relèves UNIQUEMENT ce que l'interlocuteur externe (prospect ou client) a dit clairement. Ce que tu relèves remplit des champs du CRM : une erreur y reste. Dans le doute, ne relève rien.
+export const CALL_FACTS_SYSTEM_PROMPT = `Tu lis la transcription d'un call de Coachello (coaching humain et AI Role-Play pour les entreprises) et tu relèves UNIQUEMENT ce que l'interlocuteur externe (prospect ou client) a dit clairement. Ce que tu relèves remplit des champs du CRM : une erreur y reste. Dans le doute, ne relève rien.
 
 Réponds uniquement avec l'outil call_facts.
 
@@ -104,7 +105,7 @@ const baseProperties = {
   changes: { type: "array", items: { type: "string" }, description: "3 points au plus" },
 } as const;
 
-function tool(withFields: boolean): Anthropic.Tool {
+export function callFactsTool(withFields: boolean): Anthropic.Tool {
   return {
     name: "call_facts",
     description: "Ce que le call apprend sur le deal, avec la phrase exacte qui le prouve.",
@@ -197,6 +198,8 @@ export async function extractCallFacts(input: {
   speakers: Parameters<typeof loadSpeakerContext>[0];
   userId: string | null;
   lang: OutputLang;
+  /** Prompt partagé avec l'analyse (cache, shared-prompt.ts) : la transcription y est déjà. */
+  shared?: SharedPrompt | null;
 }): Promise<CallFacts> {
   const base: CallFacts = { model: null, extracted_at: new Date().toISOString(), lang: input.lang, facts: [], rejected: [], next_step: null, changes: [] };
   try {
@@ -205,8 +208,8 @@ export async function extractCallFacts(input: {
     if (!turns.length) throw new Error("transcript has no speaker lines");
     const ctx = await loadSpeakerContext(input.speakers);
     const model = await getModelPreference(CALL_FACTS_MODEL_KEY, DEFAULT_CALL_FACTS_MODEL);
-    const t = tool(input.withFields);
-    const prompt = [
+    const t = callFactsTool(input.withFields);
+    const header = [
       `## Call`,
       `- Titre : ${input.meetingTitle ?? "?"}`,
       `- Date : ${meetingAt.slice(0, 10)}`,
@@ -215,19 +218,18 @@ export async function extractCallFacts(input: {
       ``,
       `## Contexte connu avant ce call`,
       input.previousContext,
-      ``,
-      `## Transcription`,
-      input.transcript,
-      ``,
-      outputLangDirective(input.lang),
-      `(Les "quote" restent dans la langue parlée, sans traduction.)`,
-    ].join("\n");
-    const msg = await anthropicClient({ timeout: 300_000 }).messages
-      .stream(withForcedTool({ model, max_tokens: 4000, system: SYSTEM_PROMPT, messages: [{ role: "user", content: prompt }], tools: [t] }, t.name))
-      .finalMessage();
-    logUsage(input.userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "sales_coach_call_facts");
+    ];
+    const footer = [outputLangDirective(input.lang), `(Les "quote" restent dans la langue parlée, sans traduction.)`];
+    const prompt = [...header, ``, `## Transcription`, input.transcript, ``, ...footer].join("\n");
+    // Le cache n'est lisible qu'une fois l'analyse commencée.
+    if (input.shared) await input.shared.ready;
+    const params = input.shared
+      ? { model, max_tokens: 4000, system: input.shared.system, messages: sharedMessages(input.shared, "call_facts", [...header, ``, ...footer].join("\n")), tools: input.shared.tools }
+      : { model, max_tokens: 4000, system: CALL_FACTS_SYSTEM_PROMPT, messages: [{ role: "user" as const, content: prompt }], tools: [t] };
+    const msg = await anthropicClient({ timeout: 300_000 }).messages.stream(withForcedTool(params, t.name)).finalMessage();
+    logUsage(input.userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "sales_coach_call_facts", cacheTokens(msg.usage));
     if (msg.stop_reason === "max_tokens") throw new Error("AI output truncated");
-    const block = msg.content.find((b) => b.type === "tool_use");
+    const block = msg.content.find((b) => b.type === "tool_use" && b.name === t.name);
     if (!block || !("input" in block)) throw new Error("no tool_use block");
     const out = (block.input ?? {}) as Record<string, unknown>;
     const checked = input.withFields ? checkFacts(out.facts, turns, ctx, meetingAt) : { facts: [], rejected: [] };

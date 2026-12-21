@@ -164,6 +164,13 @@ export const CUTOVER_SETTINGS = {
     description:
       "Deal fields filled after a sales call (Budget, Estimated budget, Authority, Champion, Need, Timeline, Need detailed, Target population, Number of coachees, Required languages, Tools, Geographic scope, Next step), only from an exact sentence of the prospect found in the transcript. Never overwrites a value typed by a person (except a Next step older than the call). test = TEST cards only.",
   },
+  sales_coach_shared_cache: {
+    values: ["off", "on"],
+    default: "on",
+    live: [],
+    description:
+      "Sales Coach (plan llm-cost-reduction, S1): the coaching analysis, the recap and the call facts of a meeting share the transcript through Anthropic's prompt cache (same tools and system declared in the three calls, transcript in a cached block). The recap and the call facts start once the analysis has started answering, a few seconds later than before. Only when the three calls use the same model. off = the three calls as before, in parallel, each with its own prompt.",
+  },
   sales_coach_no_deal_alerts: {
     values: ["test", "on"],
     default: "test",
