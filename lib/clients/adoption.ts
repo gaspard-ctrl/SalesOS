@@ -13,6 +13,7 @@ import type { AccountPhase } from "./lifecycle";
 import type { ClientFieldValue, ClientProgram } from "./types";
 import {
   ALERT_RULES,
+  POTENTIAL_RULES,
   USAGE_THEME_WEIGHTS,
   potentialLevel,
   weightedScore,
@@ -781,37 +782,59 @@ function criteria(
 
 // ── Potentiel ────────────────────────────────────────────────────────────────
 
+// Signal n° 1 du potentiel (40) : le compte consomme-t-il plus que prévu ?
+// Crédits utilisés face à l'acheté et au contrat ; null + raison si on ne peut
+// pas le dire (facturé à l'usage, AI, trop peu de crédits, pas de dates).
+function creditsSignal(cons: ConsumptionInfo | null, pt: CoachingType): { signal: PotentialSignal } | { reason: string } {
+  const total = cons?.credits_total ?? 0;
+  if (!cons || cons.used_pct === null) {
+    return { reason: pt === "ai" ? "no credits on AI accounts" : cons?.credits_used ? "billed on use, no purchased total" : "no credits purchased on the platform" };
+  }
+  if (total < POTENTIAL_RULES.min_credits) return { reason: `only ${fmtN(total)} credit${total === 1 ? "" : "s"} purchased` };
+  const projected = cons.projected_pct;
+  const scored = (points: number, detail: string) => ({ signal: { key: "consumption", label: "Consumption ahead of the contract", points, max: 40, status: "scored" as const, detail } });
+  if (cons.used_pct >= 90) return scored(40, `${fmtP(cons.used_pct)} of credits used`);
+  if (projected !== null && projected > 100) return scored(40, `On track to use ${fmtP(projected)} of credits by the end of the contract`);
+  // Sans dates de contrat, 76 % consommés ne disent rien de l'avance.
+  if (cons.pace === null) return { reason: `${fmtP(cons.used_pct)} of credits used, no contract dates to compare with` };
+  if (cons.pace >= 1.1) return scored(25, `Ahead of pace (${cons.pace.toFixed(2)})`);
+  if (cons.pace >= 0.9) return scored(10, `On pace (${cons.pace.toFixed(2)})`);
+  return scored(0, `Behind pace (${cons.pace.toFixed(2)})`);
+}
+
+// À défaut de crédits mesurables : le compte ajoute-t-il des gens ? Inscrits des
+// 90 derniers jours face à ceux d'avant. Un compte qui démarre (moins de 10
+// inscrits avant) n'est pas mesuré : tous ses inscrits sont nouveaux.
+function newUsersSignal(usage: ClientAdoption["usage"], pt: CoachingType, creditsReason: string): PotentialSignal {
+  const rule = POTENTIAL_RULES.new_users;
+  const base = { key: "new_users", label: "New users in 90 days", max: 40 };
+  const why = `Credits not comparable: ${creditsReason}.`;
+  const all = usage[pt]?.all?.usage?.enrolled ?? null;
+  const recent = usage[pt]?.d90?.usage?.enrolled ?? null;
+  if (all === null || recent === null) return { ...base, points: null, status: "skipped", detail: `New users not collected yet. ${why}` };
+  const before = Math.max(0, all - recent);
+  if (before < rule.min_base) return { ...base, points: null, status: "skipped", detail: `Only ${users(before)} enrolled more than 90 days ago. ${why}` };
+  const growth = (recent / before) * 100;
+  const points = growth >= rule.full ? 40 : growth >= rule.good ? 25 : recent > 0 ? 10 : 0;
+  return { ...base, points, status: "scored", detail: `${recent ? `${fmtN(recent)} enrolled in 90 days, on top of ${fmtN(before)} (+${fmtP(growth)})` : "Nobody enrolled in 90 days"}. ${why}` };
+}
+
 // Score 0-100 de la marge de développement, hors health (demande de Juliette).
 // Points gagnés / points des signaux mesurables : un signal sans donnée ne
 // compte ni pour ni contre. Au moins 2 signaux mesurables, sinon pas de score.
-function potential(cons: ConsumptionInfo | null, enrolledTotal: number | null, hubspot: AdoptionHubspot | null): Potential {
+function potential(
+  cons: ConsumptionInfo | null,
+  enrolledTotal: number | null,
+  hubspot: AdoptionHubspot | null,
+  usage: ClientAdoption["usage"],
+  ratings: ClientAdoption["ratings"],
+  pt: CoachingType,
+): Potential {
   const signals: PotentialSignal[] = [];
 
-  // 1. Consommation : crédits presque épuisés ou en avance sur le contrat (40).
-  if (cons?.used_pct === null || cons?.used_pct === undefined) {
-    signals.push({ key: "consumption", label: "Consumption ahead of the contract", points: null, max: 40, status: "skipped", detail: cons?.credits_used ? "Billed on use, no purchased total" : "No credits on the platform" });
-  } else {
-    const projected = cons.projected_pct;
-    let points = 0;
-    let detail: string;
-    if (cons.used_pct >= 90 || (projected !== null && projected > 100)) {
-      points = 40;
-      detail = cons.used_pct >= 90 ? `${fmtP(cons.used_pct)} of credits used` : `On track to use ${fmtP(projected ?? 0)} of credits by the end of the contract`;
-    } else if (cons.pace !== null && cons.pace >= 1.1) {
-      points = 25;
-      detail = `Ahead of pace (${cons.pace.toFixed(2)})`;
-    } else if (cons.pace !== null && cons.pace >= 0.9) {
-      points = 10;
-      detail = `On pace (${cons.pace.toFixed(2)})`;
-    } else if (cons.pace === null) {
-      // Sans dates de contrat, 76 % consommés ne disent rien de l'avance.
-      signals.push({ key: "consumption", label: "Consumption ahead of the contract", points: null, max: 40, status: "skipped", detail: `${fmtP(cons.used_pct)} of credits used, no contract dates to compare with` });
-      detail = "";
-    } else {
-      detail = `Behind pace (${cons.pace.toFixed(2)})`;
-    }
-    if (detail) signals.push({ key: "consumption", label: "Consumption ahead of the contract", points, max: 40, status: "scored", detail });
-  }
+  // 1. Consommation du contrat, sinon nouveaux inscrits (40).
+  const credits = creditsSignal(cons, pt);
+  signals.push("signal" in credits ? credits.signal : newUsersSignal(usage, pt, credits.reason));
 
   // 2. Inscrits vs effectif de l'entreprise (35) : beaucoup de place = beaucoup de potentiel.
   const employees = hubspot?.employees ?? null;
@@ -823,20 +846,15 @@ function potential(cons: ConsumptionInfo | null, enrolledTotal: number | null, h
     signals.push({ key: "headcount", label: "Enrolled vs company headcount", points, max: 35, status: "scored", detail: `${fmtN(enrolledTotal)} enrolled of ${fmtN(employees)} employees (${share < 1 ? share.toFixed(1) : Math.round(share)}%)` });
   }
 
-  // 3. Deal d'expansion ouvert (25) : Prospection ou Sales, même société.
-  const dealsError = hubspot?.error && /deals:/.test(hubspot.error) ? hubspot.error : null;
-  if (!hubspot || dealsError) {
-    signals.push({ key: "expansion_deal", label: "Open expansion deal", points: null, max: 25, status: "skipped", detail: dealsError ? `HubSpot deals could not be read: ${dealsError}` : "HubSpot not read yet (weekly)." });
+  // 3. Satisfaction (15) : petit poids, elle compte déjà dans le health. Même
+  // note que le pilier Satisfaction (90 jours, sinon l'historique, 10 avis).
+  const rule = POTENTIAL_RULES.rating[pt];
+  const pick = pickRating(ratings, pt);
+  const avg = pick?.stat.avg ?? null;
+  if (!pick || avg === null) {
+    signals.push({ key: "satisfaction", label: "Satisfaction", points: null, max: 15, status: "skipped", detail: ratings.all ? `Fewer than ${MIN_SAMPLE} ratings` : "No ratings collected yet" });
   } else {
-    const open = hubspot.open_deals;
-    signals.push({
-      key: "expansion_deal",
-      label: "Open expansion deal",
-      points: open.length ? 25 : 0,
-      max: 25,
-      status: "scored",
-      detail: open.length ? open.slice(0, 2).map((d) => d.name).join(", ") + (open.length > 2 ? `, +${open.length - 2}` : "") : "No open Prospection or Sales deal on the company",
-    });
+    signals.push({ key: "satisfaction", label: "Satisfaction", points: avg >= rule.full ? 15 : avg >= rule.good ? 9 : 0, max: 15, status: "scored", detail: `${pick.label} ${statText(pick.stat)}` });
   }
 
   const scored = signals.filter((s) => s.status === "scored");
@@ -976,7 +994,7 @@ export function computeAdoption(input: AdoptionInput): ClientAdoption {
     satisfaction_score: themes.satisfaction.score,
     scores_at: new Date().toISOString(),
     criteria: criteria(input, usage, ratings, pt, cons, pastPrimary),
-    potential: potential(cons, enrolledTotal, input.hubspot),
+    potential: potential(cons, enrolledTotal, input.hubspot, usage, ratings, pt),
     programs,
     hubspot: input.hubspot,
     freshness: { nightly_at: nightlyAt, weekly_at: weeklyAt, stale },

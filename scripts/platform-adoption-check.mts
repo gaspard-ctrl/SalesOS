@@ -78,7 +78,7 @@ const adoption = computeAdoption({
   clientPrograms: [],
   closedwonAt: contractStart,
   phase: "running",
-  hubspot: contractStart ? { contract_start: contractStart, contract_end: null, employees: null, open_deals: [], fetched_at: new Date().toISOString() } : null,
+  hubspot: contractStart ? { contract_start: contractStart, contract_end: null, employees: null, fetched_at: new Date().toISOString() } : null,
 });
 
 if (json) {

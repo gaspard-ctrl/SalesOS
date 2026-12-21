@@ -95,8 +95,6 @@ export type ClientPortfolioItem = {
   // Alertes d'usage ouvertes et non mises en pause, par type (tuiles Low
   // activation, Under-consuming, Upsell signal).
   alert_kinds: string[] | null;
-  // Deals d'expansion ouverts (Prospection ou Sales) sur la société, lus le lundi.
-  expansion: { count: number; amount: number } | null;
   // Fiche reliée à un compte de la plateforme Coachello : label "Not linked"
   // dans la colonne Status. null = usage pas visible pour l'utilisateur, ou
   // liens illisibles (migration platform_adoption.sql pas appliquée).
@@ -151,7 +149,6 @@ export type PortfolioSourceRow = {
   adoption_primary?: "human" | "ai" | null;
   adoption_contract_end?: string | null;
   adoption_consumption?: ConsumptionInfo | null;
-  adoption_open_deals?: Array<{ amount: number | null }> | null;
   adoption_usage_score?: number | null;
   adoption_satisfaction_score?: number | null;
   adoption_themes?: ClientAdoption["themes"] | null;
@@ -268,7 +265,6 @@ export function toPortfolioItem(
     renewal_days: renewalDays(contractEnd?.date ?? null, usage ? row.adoption_contract_end ?? null : null, h),
     open_alerts: kinds ? kinds.filter((k) => k !== "upsell_signal").length : null,
     alert_kinds: kinds,
-    expansion: usage && Array.isArray(row.adoption_open_deals) ? { count: row.adoption_open_deals.length, amount: row.adoption_open_deals.reduce((s, d) => s + (d.amount ?? 0), 0) } : null,
     pace: cons
       ? {
           pace: cons.credits_total ? cons.pace : null,

@@ -117,6 +117,19 @@ export function bySeverity(a: { severity: AlertSeverity }, b: { severity: AlertS
   return SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
 }
 
+// Score Potentiel (Arthur, 2026-12-21). Une seule source pour le calcul
+// (potential dans adoption.ts) et les textes. Doc : health-score.md §6.
+export const POTENTIAL_RULES = {
+  // Sous ce total acheté, "100 % utilisé" ne veut rien dire (1 crédit sur 1).
+  min_credits: 10,
+  // Nouveaux inscrits sur 90 jours, en % des inscrits d'avant. Remplace les
+  // crédits quand ils ne sont pas mesurables, avec les mêmes 40 points.
+  new_users: { full: 20, good: 10, min_base: 10 },
+  // Note pour tous les points (15) et pour une partie (9). Les notes AI sont
+  // plus basses que celles des sessions humaines.
+  rating: { human: { full: 4.8, good: 4.5 }, ai: { full: 4.5, good: 4.2 } },
+} as const;
+
 export type PotentialSignal = {
   key: string;
   label: string;
@@ -178,9 +191,6 @@ export type AdoptionHubspot = {
   contract_start: string | null;
   contract_end: string | null;
   employees: number | null;
-  // Deals ouverts (Prospection ou Sales) sur la société du client, hors deal du
-  // client : une expansion en cours.
-  open_deals: Array<{ id: string; name: string; amount: number | null; stage: string | null }>;
   fetched_at: string;
   error?: string | null;
 };

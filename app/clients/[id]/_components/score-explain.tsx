@@ -3,6 +3,7 @@
 import { COLORS } from "@/app/clients/_components/theme";
 import {
   HEALTH_WEIGHTS,
+  POTENTIAL_RULES,
   THEME_LABEL,
   THEME_QUESTION,
   type ClientAdoption,
@@ -283,8 +284,9 @@ export function PotentialTip({ potential }: { potential: Potential }) {
         </div>
       ))}
       <Muted style={{ marginTop: 6 }}>
-        Consumption: 40 if 90% of credits are used or projected over 100%, 25 ahead of pace, 10 on pace. Headcount: 35 below 2% of employees enrolled, 20 below 10%, 8 below 30%.
-        Expansion: 25 if an open Prospection or Sales deal exists on the company. High 60 or more, Medium 30 to 59, Low below 30.
+        Consumption: 40 if 90% of credits are used or projected over 100%, 25 ahead of pace, 10 on pace. Under {POTENTIAL_RULES.min_credits} credits purchased, or when credits cannot be compared with the
+        contract, new users in 90 days count instead: 40 from +{POTENTIAL_RULES.new_users.full}%, 25 from +{POTENTIAL_RULES.new_users.good}%, 10 below, 0 if nobody joined. Headcount: 35 below 2% of employees enrolled, 20 below 10%, 8 below 30%.
+        Satisfaction: 15 from {POTENTIAL_RULES.rating.human.full} / 5, 9 from {POTENTIAL_RULES.rating.human.good} (AI ratings: {POTENTIAL_RULES.rating.ai.full} and {POTENTIAL_RULES.rating.ai.good}), 10 ratings at least. High 60 or more, Medium 30 to 59, Low below 30.
       </Muted>
     </>
   );

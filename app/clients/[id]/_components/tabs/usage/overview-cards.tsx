@@ -193,7 +193,7 @@ export function SatisfactionCard({ adoption, type }: { adoption: ClientAdoption;
   );
 }
 
-const SIGNAL_LABEL: Record<string, string> = { consumption: "Consumption", headcount: "Headcount", expansion_deal: "Expansion deal" };
+const SIGNAL_LABEL: Record<string, string> = { consumption: "Consumption", new_users: "New users", headcount: "Headcount", satisfaction: "Satisfaction" };
 
 export function PotentialCard({ adoption }: { adoption: ClientAdoption }) {
   const p = adoption.potential;

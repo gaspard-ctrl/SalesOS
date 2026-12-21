@@ -52,7 +52,7 @@ type Bubble = { id: string; h: number; p: number; d: number };
 
 /**
  * Centres des bulles en px, écartées juste assez pour ne plus se couvrir. Les
- * scores Potentiel tombent souvent sur les mêmes valeurs (58, 75...) : sans ça,
+ * scores Potentiel tombent souvent sur les mêmes valeurs (100, 70...) : sans ça,
  * des logos disparaissent les uns sous les autres. Une bulle ne quitte jamais
  * sa zone ni le plan ; les vrais scores restent dans l'infobulle et les listes.
  */

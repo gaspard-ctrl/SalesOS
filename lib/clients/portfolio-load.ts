@@ -23,7 +23,7 @@ const TIER_COLUMNS = "tier";
 // programme), note des 90 jours, fin de contrat.
 const ADOPTION_COLUMNS =
   "adoption_potential:adoption->potential, adoption_programs:adoption->programs, adoption_rating:adoption->ratings->d90, adoption_primary:adoption->>primary_type, adoption_contract_end:adoption->consumption->>contract_end, " +
-  "adoption_consumption:adoption->consumption, adoption_usage_score:adoption->usage_score, adoption_satisfaction_score:adoption->satisfaction_score, adoption_themes:adoption->themes, adoption_freshness:adoption->freshness, adoption_computed_at:adoption->>computed_at, adoption_open_deals:adoption->hubspot->open_deals";
+  "adoption_consumption:adoption->consumption, adoption_usage_score:adoption->usage_score, adoption_satisfaction_score:adoption->satisfaction_score, adoption_themes:adoption->themes, adoption_freshness:adoption->freshness, adoption_computed_at:adoption->>computed_at";
 // Migration clients_programs.sql (dépliant des programmes, vue Programs).
 const PROGRAM_COLUMNS = "programs";
 

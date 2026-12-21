@@ -12,9 +12,9 @@
 //   weekly   chaque lundi 04:00 Paris, entreprises reliées seulement : liste
 //            des programmes, kpi par programme lancé, kpi sur les fenêtres
 //            (cohorte mûre, 30 j, 90 j, contrat), ratings sur 5 fenêtres, plus
-//            HubSpot (dates du contrat, effectif, deals d'expansion). Recalcule
-//            les scores d'usage et le health, juste avant le refresh hebdo des
-//            fiches (lib/clients/run-refresh.ts, 05:00 Paris).
+//            HubSpot (dates du contrat, effectif). Recalcule les scores d'usage
+//            et le health, juste avant le refresh hebdo des fiches
+//            (lib/clients/run-refresh.ts, 05:00 Paris).
 //   manual   bouton "Refresh usage" d'un admin sur la fiche : le lot hebdo pour
 //            un client, une fois par heure au plus.
 //
@@ -74,7 +74,6 @@ type ClientRowForAdoption = {
   hubspot_deal_id: string;
   hubspot_company_id: string | null;
   account_companies?: AccountCompany[] | null;
-  merged_deal_ids?: string[] | null;
   programs?: ClientProgram[] | null;
   fields_json?: { planning?: { fin_contrat_le?: ClientFieldValue | null } } | null;
   health: Health | null;
@@ -393,7 +392,6 @@ async function collectClient(
     contract_start: null,
     contract_end: null,
     employees: null,
-    open_deals: [],
     fetched_at: new Date().toISOString(),
     error: msg(e),
   }));

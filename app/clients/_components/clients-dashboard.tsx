@@ -116,7 +116,6 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
   const rated = clients.filter((c) => c.session_rating);
   const ratingCount = rated.reduce((s, c) => s + (c.session_rating?.count ?? 0), 0);
   const rating = ratingCount ? rated.reduce((s, c) => s + (c.session_rating?.avg ?? 0) * (c.session_rating?.count ?? 0), 0) / ratingCount : null;
-  const expansion = clients.reduce((s, c) => ({ count: s.count + (c.expansion?.count ?? 0), amount: s.amount + (c.expansion?.amount ?? 0) }), { count: 0, amount: 0 });
   const upsellSignals = clients.filter((c) => (c.alert_kinds ?? []).includes("upsell_signal")).length;
 
   // ── Par phase et par santé (programmes actifs, facturé des comptes) ──
@@ -158,11 +157,7 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
         <Tile label="Billed this year" value={fmtK(totalBilled)} note="revenue sheet, all accounts" />
         <Tile label="Billed at high risk" value={fmtK(billed(highRisk))} note={`${highRisk.length} account${highRisk.length > 1 ? "s" : ""} with a high churn risk`} tone={highRisk.length ? COLORS.err : undefined} />
         <Tile label="Renewals ≤ 90 days" value={renewals.length} note="accounts to renew" tone={renewals.length ? COLORS.warn : undefined} />
-        <Tile
-          label="Upsell potential"
-          value={expansion.amount ? fmtK(expansion.amount) : expansion.count}
-          note={`${expansion.count} open expansion deal${expansion.count > 1 ? "s" : ""}${usageVisible ? `, ${upsellSignals} upsell signal${upsellSignals > 1 ? "s" : ""}` : ""}`}
-        />
+        {usageVisible && <Tile label="Upsell signals" value={upsellSignals} note="accounts running out of credits" />}
         <Tile label="Avg health" value={avgHealth ?? "-"} note="accounts with a live program" tone={scoreColor(avgHealth)} />
         <Tile label="Healthy billed" value={totalBilled ? `${Math.round((greenBilled / totalBilled) * 100)}%` : "-"} note="billed this year by green accounts" />
         <Tile label="Avg activation" value={enrolled ? `${Math.round((started / enrolled) * 100)}%` : "-"} note="started / enrolled, linked programs" />

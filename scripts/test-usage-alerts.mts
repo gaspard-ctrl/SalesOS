@@ -4,7 +4,7 @@
 //   2. rejeu des comptes reliés depuis les snapshots stockés : alertes
 //      déclenchées, et scores comparés à ceux en base (ils ne doivent pas bouger).
 //
-// Usage : node --env-file=.env.local --no-warnings --import ./scripts/ts-hooks/register.mjs scripts/test-usage-alerts.mts [--bounds]
+// Usage : node --env-file=.env.local --no-warnings --import ./scripts/ts-hooks/register.mjs scripts/test-usage-alerts.mts [--bounds] [--potential]
 
 import { computeAdoption, type AdoptionInput, type SnapshotRow } from "@/lib/clients/adoption";
 import { bySeverity, type ClientAdoption, type Criterion } from "@/lib/clients/adoption-types";
@@ -54,7 +54,7 @@ check("slow start muet si activation alerte", level(run(cohort(100, 30, 60)), "s
 
 const credits = (used: number, start: string, end: string) =>
   run([kpi("all", { total_users: 20, users_with_atleast_a_session: 20, credits_total: 100, credits_used: used, credits_remaining: 100 - used })], {
-    hubspot: { contract_start: start, contract_end: end, employees: null, open_deals: [], fetched_at: today },
+    hubspot: { contract_start: start, contract_end: end, employees: null, fetched_at: today },
   });
 // Contrat de 200 jours, écoulé à 50 %.
 const half: [string, string] = ["2026-09-12", "2027-03-31"];
@@ -84,6 +84,26 @@ check("4 avis = non vérifié", level(rated(3, 4), "low_rating"), "skipped");
 check("note AI 4,19 = warn", level(rated(4.19, 5, 4.19, true), "low_rating"), "warn");
 check("note AI 3,79 = high", level(rated(3.79, 5, 3.79, true), "low_rating"), "high");
 check("baisse de 0,3 = warn", level(rated(4.6, 10, 4.9), "rating_drop"), "warn");
+const potSat = (a: ClientAdoption) => a.potential.signals.find((x) => x.key === "satisfaction")?.points ?? null;
+check("potentiel : note 4,8 = 15", potSat(rated(4.8, 10)), 15);
+check("potentiel : note 4,79 = 9", potSat(rated(4.79, 10)), 9);
+check("potentiel : note 4,49 = 0", potSat(rated(4.49, 10)), 0);
+check("potentiel : 9 avis = non mesuré", potSat(rated(5, 9)), null);
+check("potentiel : note AI 4,5 = 15", potSat(rated(4.5, 10, 4.5, true)), 15);
+check("potentiel : note AI 4,19 = 0", potSat(rated(4.19, 10, 4.19, true)), 0);
+const first = (a: ClientAdoption) => `${a.potential.signals[0].key} ${a.potential.signals[0].points ?? "-"}`;
+const growth = (before: number, recent: number, extra: Kpi = {}) => run([kpi("all", { total_users: before + recent, users_with_atleast_a_session: before, ...extra }), kpi("d90", { total_users: recent, users_with_atleast_a_session: 0 })]);
+check("potentiel : plus de deal d'expansion", rated(5, 10).potential.signals.map((x) => x.key), ["new_users", "headcount", "satisfaction"]);
+check("potentiel : +20 % d'inscrits = 40", first(growth(50, 10)), "new_users 40");
+check("potentiel : +18 % d'inscrits = 25", first(growth(50, 9)), "new_users 25");
+check("potentiel : +10 % d'inscrits = 25", first(growth(50, 5)), "new_users 25");
+check("potentiel : +8 % d'inscrits = 10", first(growth(50, 4)), "new_users 10");
+check("potentiel : personne en 90 jours = 0", first(growth(50, 0)), "new_users 0");
+check("potentiel : 9 inscrits avant = non mesuré", first(growth(9, 9)), "new_users -");
+check("potentiel : 9 crédits sur 9 = nouveaux inscrits", first(growth(50, 0, { credits_total: 9, credits_used: 9, credits_remaining: 0 })), "new_users 0");
+check("potentiel : 10 crédits sur 10 = crédits", first(growth(50, 0, { credits_total: 10, credits_used: 10, credits_remaining: 0 })), "consumption 40");
+check("potentiel : crédits datés = crédits", first(credits(24, ...half)), "consumption 0");
+check("potentiel : 60 % sans dates = nouveaux inscrits", first(growth(50, 10, { credits_total: 100, credits_used: 60, credits_remaining: 40 })), "new_users 40");
 check("aucune ligne en attente de la plateforme", run(cohort(100, 70)).criteria.filter((c) => c.status === "needs_data").length, 0);
 check("vérifications futures absentes", ["low_recent_activity", "no_session_21d", "credits_expiring", "early_dropoff", "negative_comments", "ai_builder_demand", "not_started_30d"].map((k) => level(run(cohort(100, 70)), k)).every((x) => x === "absent"), true);
 
@@ -99,6 +119,7 @@ if (!process.argv.includes("--bounds")) {
   let before = 0;
   let after = 0;
   let moved = 0;
+  const potentials: Array<{ name: string; old: number | null; now: number | null; detail: string }> = [];
   console.log("");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   for (const c of (data ?? []) as any[]) {
@@ -112,11 +133,13 @@ if (!process.argv.includes("--bounds")) {
     const on = (x: ClientAdoption | null) => (x?.criteria ?? []).filter((k: Criterion) => k.status === "triggered");
     const now = on(a).sort(bySeverity);
     before += on(old).length;
+    potentials.push({ name: String(c.company_name).slice(0, 30), old: old?.potential.score ?? null, now: a.potential.score, detail: a.potential.signals.map((x) => `${x.key} ${x.points ?? "-"}/${x.max}`).join(", ") });
     after += now.length;
     const scores = (x: ClientAdoption | null) => (x ? [x.themes.activation.score, x.themes.retention.score, x.satisfaction_score, x.usage_score, x.potential.score].join("/") : "-");
     if (old && scores(old) !== scores(a)) moved++;
     console.log(`${String(c.company_name).slice(0, 30).padEnd(30)} ${on(old).length} -> ${now.length}  ${now.map((k) => `[${k.severity}] ${k.label}`).join(", ")}${old && scores(old) !== scores(a) ? `  SCORES ${scores(old)} -> ${scores(a)}` : ""}`);
   }
+  if (process.argv.includes("--potential")) console.log(potentials.sort((x, y) => (y.now ?? -1) - (x.now ?? -1)).map((x) => `${x.name.padEnd(30)} potentiel ${x.old ?? "-"} -> ${x.now ?? "-"}  (${x.detail})`).join("\n"));
   console.log(`\n${before} alertes en base, ${after} avec les règles actuelles. Scores qui bougent : ${moved}.`);
 }
 console.log(failed ? `\n${failed} cas en échec` : "\nTous les cas limites passent");
