@@ -14,13 +14,11 @@
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { loadPortfolio } from "@/lib/clients/portfolio-load";
-import { programPriority } from "@/lib/clients/portfolio";
+import { rankedPrograms, weeklyPriorities } from "@/lib/clients/portfolio";
 import { PROGRAM_STATUS_LABELS } from "@/lib/clients/types";
 import { adoptionVisible, loadAdoptionMode } from "@/lib/platform/mode";
 import type { ToolModule } from "./types";
 import { viewer } from "./viewer";
-
-const COACHING: Record<string, string> = { humain: "Human", hybride: "Hybrid", ia: "AI" };
 
 function appUrl(path: string): string {
   const base = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
@@ -31,8 +29,8 @@ const defs: Anthropic.Tool[] = [
   {
     name: "get_portfolio_priorities",
     description:
-      "Priorités du portefeuille client de CoachelloHQ, comme la liste et le Dashboard de /clients. view='accounts' (défaut) : comptes triés par SCORE DE PRIORITÉ = (100 - health) + 15 par alerte d'usage ouverte (3 au plus) + 20 si renouvellement dans les 90 jours + 20 si un programme est à risque + jusqu'à 20 selon le facturé de l'année (part du plus gros compte), avec la décomposition, le RISQUE DE CHURN (high si health < 40, ou < 70 avec renouvellement dans les 90 jours), les jours avant la fin de contrat, et les programmes du compte (statut, risque, prochaine action, usage plateforme). " +
-      "view='programs' : un programme par ligne, tous comptes confondus, trié par priorité de programme = priorité du compte + 25 s'il est à risque (10 en Watch) + 15 si sa prochaine action est pour cette semaine + 5 en set up ou POC, avec les raisons ('priorités de la semaine'). Programmes arrêtés exclus sauf include_turned_off. " +
+      "Priorités du portefeuille client de CoachelloHQ, comme la liste et le Dashboard de /clients. view='accounts' (défaut) : comptes triés par SCORE DE PRIORITÉ = (100 - health) + 15 par alerte d'usage ouverte (3 au plus) + 20 si renouvellement dans les 90 jours + 20 si un programme est à risque + jusqu'à 20 selon le facturé de l'année (part du plus gros compte), avec la décomposition, le RISQUE DE CHURN (high si health < 40, ou < 70 avec renouvellement dans les 90 jours), les jours avant la fin de contrat, et les programmes du compte : ceux de la plateforme (platform_programs, comme le dépliant de la liste : santé, inscrits, démarrés, sessions) et ceux des échanges (programs_from_conversations : statut, risque, prochaine action). " +
+      "view='programs' : un programme de la PLATEFORME par ligne, tous comptes confondus (santé, inscrits, démarrés, sessions), trié par priorité de programme = priorité du compte + son risque lu dans les échanges (25 à risque, 10 en Watch ; le plus fort entre lui et les 20 points de risque déjà dans le score du compte, jamais les deux) + 15 si sa prochaine action est pour cette semaine, avec les raisons ; plus priorities_this_week (une ligne par COMPTE, avec sa santé, why = les raisons en clair, next_action = quoi faire, pourquoi, qui et quand ; program = son programme le plus urgent, seulement s'il est à risque, en Watch ou a une action cette semaine, sinon null ; sans les comptes aux meetings pas encore confirmés) et les comptes sans programme sur la plateforme. Un programme pas encore lancé n'est connu que des échanges : view='accounts' ou get_client. " +
       "Passe mine_only pour les comptes de l'utilisateur (owner, AM ou CS), limit pour le nombre de lignes (défaut 15). Source : fiches CoachelloHQ (santé, programmes, Next actions), sheet revenue (facturé), HubSpot (fin de contrat, lue en live), usage plateforme (alertes, usage par programme ; admins seulement en mode shadow). Le risque d'un programme est un jugement IA tiré des échanges, pas une mesure d'usage.",
     input_schema: {
       type: "object" as const,
@@ -40,7 +38,6 @@ const defs: Anthropic.Tool[] = [
         view: { type: "string", enum: ["accounts", "programs"], description: "accounts (défaut) ou programs." },
         mine_only: { type: "boolean", description: "Seulement les comptes de l'utilisateur (owner, AM ou CS)." },
         limit: { type: "number", description: "Nombre de lignes, défaut 15, max 60." },
-        include_turned_off: { type: "boolean", description: "view=programs : inclure les programmes arrêtés." },
       },
       required: [],
     },
@@ -62,26 +59,31 @@ const handlers: ToolModule["handlers"] = {
     ].filter(Boolean);
 
     if (input.view === "programs") {
-      const rows = res.clients
-        .flatMap((c) => (c.programs ?? []).map((p) => ({ p, c, ...programPriority(p, c) })))
-        .filter((r) => input.include_turned_off === true || r.p.status !== "turned_off")
-        .sort((a, b) => b.score - a.score);
+      const rows = rankedPrograms(res.clients);
       return JSON.stringify({
-        source: "CoachelloHQ /clients, Dashboard (Priorities this week, All programs)",
+        source: "CoachelloHQ /clients, Dashboard (All programs, triés par priorité)",
         count: rows.length,
         programs: rows.slice(0, limit).map((r) => ({
           program: r.p.name,
           account: r.c.company_name,
-          account_url: appUrl(`/clients/${r.c.id}?tab=knowledge#k-program`),
-          priority: r.score,
+          account_url: appUrl(`/clients/${r.c.id}?tab=usage&program=${r.p.id}`),
+          priority: r.priority,
           reasons: r.reasons,
-          status: r.p.status ? PROGRAM_STATUS_LABELS[r.p.status] : null,
-          type: r.p.type ? COACHING[r.p.type] ?? r.p.type : null,
-          risk: r.p.risk,
+          type: r.p.type,
+          health: r.p.score.health,
+          usage_score: r.p.score.usage,
+          not_scored_because: r.p.score.reason ?? undefined,
+          enrolled: r.p.enrolled,
+          started: r.p.started,
+          sessions_per_user: r.p.sessions_per_user,
+          matching_program_from_conversations: r.p.scope_program,
+          risk_from_conversations: r.p.risk,
           next_action: r.p.next_action,
-          platform_usage: r.p.usage,
           account_health: r.c.health ? { score: r.c.health.score, label: r.c.health.label } : null,
         })),
+        // Bloc "Priorities this week" du Dashboard : une ligne par compte.
+        priorities_this_week: weeklyPriorities(res.clients, 6).map((r) => ({ account: r.c.company_name, account_health: r.c.health?.score ?? null, priority: r.priority, why: r.why, program: r.p?.name ?? null, next_action: r.next_action })),
+        accounts_without_platform_program: res.clients.filter((c) => !c.platform_programs?.length).map((c) => c.company_name),
         notes: note.length ? note : undefined,
       });
     }
@@ -104,7 +106,20 @@ const handlers: ToolModule["handlers"] = {
         linked_to_platform: c.platform_linked,
         am: c.am_name ?? c.am_email,
         cs: c.cs_name ?? c.cs_email,
-        programs: (c.programs ?? [])
+        // Dépliant de la liste : programmes de la plateforme.
+        platform_programs: (c.platform_programs ?? []).map((p) => ({
+          name: p.name,
+          type: p.type,
+          health: p.score.health,
+          usage_score: p.score.usage,
+          not_scored_because: p.score.reason ?? undefined,
+          enrolled: p.enrolled,
+          started: p.started,
+          sessions_per_user: p.sessions_per_user,
+          stopped_after_one_session: p.stopped_after_one,
+          next_action: p.next_action?.title ?? null,
+        })),
+        programs_from_conversations: (c.programs ?? [])
           .filter((p) => p.status !== "turned_off")
           .map((p) => ({ name: p.name, status: p.status ? PROGRAM_STATUS_LABELS[p.status] : null, risk: p.risk, next_action: p.next_action?.title ?? null, platform_usage: p.usage })),
       })),

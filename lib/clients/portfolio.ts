@@ -1,21 +1,24 @@
 import { programStatusOf, programTypeOf } from "./types";
 import type { Billing, ClientFieldValue, ClientProgram, Health, HealthLabel, HealthPhase, HealthPillar, InsightAction, Insights, ProgramStatus, TypeCoaching } from "./types";
 import type { AdoptionMode, AdoptionProgram, ClientAdoption, ConsumptionInfo, Potential, PotentialLevel, RatingsWindow } from "./adoption-types";
-import { HEALTH_WEIGHTS } from "./adoption-types";
+import { accountPrograms, programActions, stoppedAfterOne, type ProgramScore } from "./platform-programs";
 import { composeHealth, type AdoptionForHealth } from "./health-compose";
 import { relationshipOf } from "./health";
 import { resolveContractEnd, type ContractEnd } from "./lifecycle";
 import { toClientTier, type ClientTier } from "./tier";
+import { sumUsage, type CoachingType, type UsageCounts } from "@/lib/platform/normalize";
+import { parisToday } from "@/lib/platform/windows";
 
 // Vue portefeuille (/clients) : une ligne compacte par fiche client, calculée
 // côté serveur pour ne pas envoyer les jsonb complets (health, insights) au
 // navigateur. Logique pure, sans I/O.
 
-export type PortfolioAction = Pick<InsightAction, "title" | "owner" | "due" | "priority">;
+export type PortfolioAction = Pick<InsightAction, "title" | "why" | "owner" | "due" | "priority">;
 
-// Un programme d'un compte (Knowledge > Program scope), pour le dépliant de la
-// liste et la vue Programs : statut, type, risque IA, prochaine action taggée
-// sur le programme, usage plateforme des programmes plateforme reliés.
+// Un programme des échanges (Knowledge > Program scope), pour le score de
+// priorité du compte (risque IA), la recherche et l'outil agent : statut, type,
+// risque, prochaine action taggée sur le programme, usage des programmes
+// plateforme qui lui correspondent. Aucun écran de /clients ne le liste.
 export type PortfolioProgram = {
   id: string;
   name: string;
@@ -25,11 +28,28 @@ export type PortfolioProgram = {
   next_action: PortfolioAction | null;
   open_actions: number;
   usage: { enrolled: number; started: number; sessions_per_user: number | null; platform_programs: number } | null;
-  // Santé du programme (plan §10, détail par programme) : 40 % relation du
-  // compte + 40 % usage du programme (démarrés vs 80 %, sessions par user vs 4,8)
-  // + 20 % satisfaction du compte. null sans programme plateforme relié.
-  health: number | null;
-  end_date: string | null;
+};
+
+// Un programme de la PLATEFORME, pour le dépliant de la liste et le Dashboard
+// (décision d'Arthur du 2026-12-21) : santé, trois chiffres et la prochaine
+// action si elle est propre au programme.
+export type PortfolioPlatformProgram = {
+  id: number;
+  name: string;
+  type: CoachingType;
+  start_date: string | null;
+  enrolled: number;
+  started: number;
+  sessions_per_user: number | null;
+  // Arrêtés après une seule session, parmi les démarrés. null en AI (pas mesuré).
+  stopped_after_one: number | null;
+  score: ProgramScore;
+  // Programme des échanges qui lui correspond (Knowledge > Program scope).
+  scope_program: string | null;
+  // Risque lu par l'IA dans les échanges sur ce programme.
+  risk: "watch" | "at_risk" | null;
+  next_action: PortfolioAction | null;
+  open_actions: number;
 };
 
 // Score de priorité (plan csm-metrics-adoption §11, repris du Sheet CSM) :
@@ -79,6 +99,9 @@ export type ClientPortfolioItem = {
   // Score Potentiel (clients.adoption), même règle de visibilité.
   potential: { score: number | null; level: PotentialLevel | null } | null;
   programs: PortfolioProgram[] | null;
+  // Programmes de la plateforme avec des inscrits, le plus d'inscrits d'abord.
+  // null = usage pas visible, ou compte pas relié à la plateforme.
+  platform_programs: PortfolioPlatformProgram[] | null;
   // Rempli par withPriority (besoin du portefeuille entier pour la part revenu).
   priority: PortfolioPriority | null;
   // Élevé si Health < 40, ou < 70 avec un renouvellement dans les 90 jours.
@@ -259,7 +282,7 @@ export function toPortfolioItem(
         : null,
     potential: usage && row.adoption_potential ? { score: row.adoption_potential.score, level: row.adoption_potential.level } : null,
     platform_linked: usage && opts.linkedClientIds ? opts.linkedClientIds.has(row.id) : null,
-    programs: portfolioPrograms(row, usage),
+    ...portfolioPrograms(row, usage),
     priority: null,
     churn_risk: null,
     renewal_days: renewalDays(contractEnd?.date ?? null, usage ? row.adoption_contract_end ?? null : null, h),
@@ -278,7 +301,7 @@ export function toPortfolioItem(
     session_rating: usage && rating && rating.avg !== null && rating.count > 0 ? { avg: rating.avg, count: rating.count } : null,
     top_risk: topRisk(h, usage),
     last_contact: h?.last_contact_at ? { at: h.last_contact_at, source: h.last_contact_source ?? null } : null,
-    next_action: first ? { title: first.title, owner: first.owner ?? null, due: first.due ?? null, priority: first.priority } : null,
+    next_action: toAction(first),
     open_actions: open.length,
     next_billing_date: row.next_billing_date ?? null,
     next_billing_set_by: row.next_billing_set_by ?? null,
@@ -302,47 +325,60 @@ function renewalDays(hubspotEnd: string | null, adoptionEnd: string | null, h: H
   return d - (Number.isFinite(since) ? since : 0);
 }
 
-function portfolioPrograms(row: PortfolioSourceRow, usageVisible: boolean): PortfolioProgram[] | null {
-  if (!Array.isArray(row.programs)) return null;
-  const open = openActions(row.insights);
-  const platform = usageVisible ? row.adoption_programs ?? [] : [];
-  const relScore = row.health && typeof row.health.score === "number" ? relationshipOf(row.health).score : null;
-  const satScore = usageVisible ? row.adoption_satisfaction_score ?? null : null;
-  return row.programs.map((p) => {
-    const acts = open.filter((a) => a.program_id === p.id);
-    const linked = platform.filter((x) => x.client_program_id === p.id && x.usage);
-    const enrolled = linked.reduce((s, x) => s + (x.usage?.enrolled ?? 0), 0);
-    const started = linked.reduce((s, x) => s + (x.usage?.started ?? 0), 0);
-    const sessions = linked.reduce((s, x) => s + (x.usage?.avg_sessions_per_started ?? 0) * (x.usage?.started ?? 0), 0);
-    const risk = p.fields.risk?.value;
-    return {
-      id: p.id,
-      name: p.name,
-      status: programStatusOf(p),
-      type: programTypeOf(p.fields),
-      risk: risk === "watch" || risk === "at_risk" ? risk : null,
-      next_action: acts[0] ? { title: acts[0].title, owner: acts[0].owner ?? null, due: acts[0].due ?? null, priority: acts[0].priority } : null,
-      open_actions: acts.length,
-      usage: linked.length ? { enrolled, started, sessions_per_user: started ? Math.round((sessions / started) * 10) / 10 : null, platform_programs: linked.length } : null,
-      health: linked.length && enrolled >= 5 ? programHealth(relScore, started / enrolled, started ? sessions / started : null, satScore) : null,
-      end_date: typeof p.fields.end_date?.value === "string" ? (p.fields.end_date.value as string) : null,
-    };
-  });
+function toAction(a: InsightAction | undefined): PortfolioAction | null {
+  return a ? { title: a.title, why: a.why, owner: a.owner ?? null, due: a.due ?? null, priority: a.priority } : null;
 }
 
-/** Santé d'un programme : même formule que le compte, l'usage étant celui du programme. */
-function programHealth(rel: number | null, startRate: number, sessionsPerUser: number | null, sat: number | null): number | null {
-  const activation = Math.round(Math.min(100, (startRate / 0.8) * 100));
-  const depth = sessionsPerUser !== null ? Math.round(Math.min(100, (sessionsPerUser / 4.8) * 100)) : null;
-  const usageScore = depth !== null ? Math.round((activation + depth) / 2) : activation;
-  const parts: Array<[number | null, number]> = [
-    [rel, HEALTH_WEIGHTS.relationship],
-    [usageScore, HEALTH_WEIGHTS.usage],
-    [sat, HEALTH_WEIGHTS.satisfaction],
-  ];
-  const w = parts.reduce((s, [v, k]) => s + (v !== null ? k : 0), 0);
-  if (!w) return null;
-  return Math.round(parts.reduce((s, [v, k]) => s + (v !== null ? v * k : 0), 0) / w);
+function portfolioPrograms(row: PortfolioSourceRow, usageVisible: boolean): Pick<ClientPortfolioItem, "programs" | "platform_programs"> {
+  const open = openActions(row.insights);
+  const relationship = row.health && typeof row.health.score === "number" ? relationshipOf(row.health).score : null;
+  const today = parisToday();
+  const scored = usageVisible && row.adoption_programs ? accountPrograms({ programs: row.adoption_programs, clientPrograms: row.programs, companyName: row.company_name, relationship, today }) : null;
+  const siblings = (scored ?? []).map((x) => x.p);
+  return {
+    platform_programs:
+      scored?.map(({ p, name, score }) => {
+        const u = p.usage as UsageCounts;
+        const acts = programActions(p, siblings, open, row.company_name);
+        return {
+          id: p.program_id,
+          name,
+          type: p.coaching_type,
+          start_date: p.start_date,
+          enrolled: u.enrolled,
+          started: u.started,
+          sessions_per_user: u.avg_sessions_per_started,
+          stopped_after_one: stoppedAfterOne(p.coaching_type, u),
+          score,
+          scope_program: p.client_program_name,
+          risk: riskOf((row.programs ?? []).find((c) => c.id === p.client_program_id)),
+          next_action: toAction(acts[0]),
+          open_actions: acts.length,
+        };
+      }) ?? null,
+    programs: Array.isArray(row.programs) ? row.programs.map((p) => scopeProgram(p, open, siblings)) : null,
+  };
+}
+
+function riskOf(p: ClientProgram | undefined): "watch" | "at_risk" | null {
+  const risk = p?.fields.risk?.value;
+  return risk === "watch" || risk === "at_risk" ? risk : null;
+}
+
+function scopeProgram(p: ClientProgram, open: InsightAction[], platform: AdoptionProgram[]): PortfolioProgram {
+  const acts = open.filter((a) => a.program_id === p.id);
+  const linked = platform.filter((x) => x.client_program_id === p.id);
+  const u = sumUsage(linked.map((x) => x.usage as UsageCounts));
+  return {
+    id: p.id,
+    name: p.name,
+    status: programStatusOf(p),
+    type: programTypeOf(p.fields),
+    risk: riskOf(p),
+    next_action: toAction(acts[0]),
+    open_actions: acts.length,
+    usage: u ? { enrolled: u.enrolled, started: u.started, sessions_per_user: u.avg_sessions_per_started, platform_programs: linked.length } : null,
+  };
 }
 
 export function churnRiskOf(health: number | null, renewalDays: number | null): ChurnRisk | null {
@@ -352,6 +388,8 @@ export function churnRiskOf(health: number | null, renewalDays: number | null): 
   if (health < 70) return "medium";
   return "low";
 }
+
+const isAtRisk = (p: PortfolioProgram) => p.risk === "at_risk" && p.status !== "turned_off";
 
 /** Priorité et risque de churn de chaque compte (la part revenu se rapporte au plus gros compte de la liste). */
 export function withPriority(items: ClientPortfolioItem[]): ClientPortfolioItem[] {
@@ -363,7 +401,7 @@ export function withPriority(items: ClientPortfolioItem[]): ClientPortfolioItem[
       health: 100 - (health ?? 50),
       alerts: 15 * Math.min(3, c.open_alerts ?? 0),
       renewal: renewalSoon ? 20 : 0,
-      program_risk: (c.programs ?? []).some((p) => p.risk === "at_risk" && p.status !== "turned_off") ? 20 : 0,
+      program_risk: (c.programs ?? []).some(isAtRisk) ? 20 : 0,
       revenue: maxBilled > 0 ? Math.round(((c.billed_current_year ?? 0) / maxBilled) * 20) : 0,
     };
     const score = parts.health + parts.alerts + parts.renewal + parts.program_risk + parts.revenue;
@@ -372,32 +410,126 @@ export function withPriority(items: ClientPortfolioItem[]): ClientPortfolioItem[
 }
 
 /**
- * Priorité d'un programme (vue Programs, outil get_portfolio_priorities) :
- * priorité de son compte + 25 s'il est à risque (10 en Watch) + 15 si sa
- * prochaine action est pour cette semaine + 5 en set up ou POC, avec les
- * raisons affichées.
+ * Priorité d'un programme de la plateforme (Dashboard, outil
+ * get_portfolio_priorities) : priorité de son compte, son propre risque lu dans
+ * les échanges (25 à risque, 10 en Watch), + 15 si sa prochaine action est pour
+ * cette semaine, avec les raisons affichées. `p` null = le compte entier.
+ * Le risque ne compte qu'une fois : le plus fort entre celui du programme et les
+ * 20 points déjà dans le score du compte (demande d'Arthur du 2026-12-21, un
+ * programme à risque en rapportait 45). Le maximum, et pas "25 sans les 20" :
+ * sinon un programme en Watch du même compte (20 + 10) passerait devant lui.
  */
-export function programPriority(p: PortfolioProgram, c: ClientPortfolioItem): { score: number; reasons: string[] } {
+export function programPriority(p: PortfolioPlatformProgram | null, c: ClientPortfolioItem): { score: number; reasons: string[] } {
   const reasons: string[] = [];
-  let score = c.priority?.score ?? 0;
-  if (p.risk === "at_risk") {
-    score += 25;
-    reasons.push("Program at risk");
-  } else if (p.risk === "watch") {
-    score += 10;
-    reasons.push("Program on watch");
-  }
-  if (p.next_action?.due === "this_week") {
+  const accountRisk = c.priority?.parts.program_risk ?? 0;
+  const ownRisk = p?.risk === "at_risk" ? 25 : p?.risk === "watch" ? 10 : 0;
+  let score = (c.priority?.score ?? 0) - accountRisk + Math.max(accountRisk, ownRisk);
+  if (p && p.score.health !== null && p.score.health < 70) reasons.push(`${Math.round((p.started / p.enrolled) * 100)}% started`);
+  if (p?.risk === "at_risk") reasons.push("Program at risk");
+  else if (p?.risk === "watch") reasons.push("Program on watch");
+  if (p?.next_action?.due === "this_week") {
     score += 15;
     reasons.push("Action due this week");
-  }
-  if (p.status === "set_up" || p.status === "poc") {
-    score += 5;
-    reasons.push(p.status === "poc" ? "In POC" : "Being set up");
   }
   if (c.churn_risk === "high") reasons.push("Account churn risk");
   else if (c.health?.label === "red") reasons.push("Account at risk");
   if (c.renewal_days !== null && c.renewal_days >= 0 && c.renewal_days <= 90) reasons.push(`Renewal in ${c.renewal_days} days`);
   if ((c.open_alerts ?? 0) > 0) reasons.push(`${c.open_alerts} usage alert${(c.open_alerts ?? 0) > 1 ? "s" : ""}`);
   return { score, reasons };
+}
+
+export type ProgramRow = { p: PortfolioPlatformProgram; c: ClientPortfolioItem; priority: number; reasons: string[] };
+
+/** Programmes de la plateforme, tous comptes confondus, par priorité (à égalité, la santé la plus basse d'abord). */
+export function rankedPrograms(clients: ClientPortfolioItem[]): ProgramRow[] {
+  return clients
+    .flatMap((c) =>
+      (c.platform_programs ?? []).map((p) => {
+        const { score, reasons } = programPriority(p, c);
+        return { p, c, priority: score, reasons };
+      }),
+    )
+    .sort((a, b) => b.priority - a.priority || (a.p.score.health ?? 101) - (b.p.score.health ?? 101) || b.p.enrolled - a.p.enrolled);
+}
+
+const shortDay = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+// Alertes d'usage sans chiffre au niveau du compte, dites en clair.
+const ALERT_FACT: Record<string, string> = {
+  slow_start: "Users wait too long before their first session",
+  low_recent_activity: "Few users active lately",
+  no_session_21d: "No session for 21 days",
+  paused_rising: "More and more paused users",
+  low_rating: "Low ratings",
+  rating_drop: "Ratings are dropping",
+  credits_expiring: "Unused credits expire soon",
+  expired_on_platform: "Account no longer on the platform",
+};
+
+/**
+ * Pourquoi ce compte est une priorité, en faits lisibles sans connaître le
+ * score (Arthur, 2026-12-21 : "on comprend pas les infos" devant "On watch ·
+ * Under-consuming"). Trois au plus : contact, contrat, programme à risque,
+ * usage, puis la raison principale de la santé. Des dates plutôt que des
+ * compteurs de jours : ceux des textes IA et de la santé datent de leur calcul.
+ */
+function priorityFacts(c: ClientPortfolioItem, p: PortfolioPlatformProgram | null): string[] {
+  const facts: string[] = [];
+  const lastAt = c.last_contact ? Date.parse(c.last_contact.at) : NaN;
+  const silent = Number.isFinite(lastAt) && Date.now() - lastAt > 30 * DAY;
+  if (silent && c.last_contact) facts.push(`No contact since ${shortDay(c.last_contact.at)}`);
+  if (c.renewal_days !== null && c.renewal_days >= 0 && c.renewal_days <= 90) {
+    const left = c.renewal_days === 0 ? "today" : `in ${c.renewal_days} day${c.renewal_days > 1 ? "s" : ""}`;
+    facts.push(c.contract_end?.date ? `Contract ends ${shortDay(c.contract_end.date)}, ${left}` : `Contract ends ${left}`);
+  }
+  const atRisk = p?.risk === "at_risk" ? p.name : (c.programs ?? []).find(isAtRisk)?.name;
+  if (atRisk) facts.push(`Program at risk: ${atRisk}`);
+
+  const kinds = new Set(c.alert_kinds ?? []);
+  if (kinds.has("under_consumption")) {
+    const { used_pct: used, elapsed_pct: elapsed } = c.pace ?? {};
+    facts.push(used != null && elapsed != null ? `${Math.round(used)}% of credits used, ${Math.round(elapsed)}% of the contract elapsed` : "Credits used too slowly");
+  }
+  if (kinds.has("low_activation")) {
+    const enrolled = (c.platform_programs ?? []).reduce((n, x) => n + x.enrolled, 0);
+    const started = (c.platform_programs ?? []).reduce((n, x) => n + x.started, 0);
+    // L'alerte porte sur les inscrits récents : le total du compte peut être bon.
+    facts.push(enrolled > 0 && started / enrolled <= 0.5 ? `${started} of ${enrolled} users started` : "Few recent sign-ups have started");
+  }
+  for (const [kind, fact] of Object.entries(ALERT_FACT)) if (kinds.has(kind)) facts.push(fact);
+
+  // Déjà dit plus haut, avec une date ou un chiffre.
+  const said = !c.top_risk || /without contact|silence/i.test(c.top_risk) || (/^Low usage/.test(c.top_risk) && facts.length > 0);
+  if (!said && c.top_risk) facts.push(c.top_risk);
+  return facts.slice(0, 3);
+}
+
+export type AccountPriorityRow = {
+  c: ClientPortfolioItem;
+  // Programme le plus urgent du compte, s'il a une raison à lui (à risque, en
+  // Watch, action de la semaine). Sert au score et au choix de l'action.
+  p: PortfolioPlatformProgram | null;
+  priority: number;
+  why: string[];
+  next_action: PortfolioAction | null;
+};
+
+/**
+ * Priorités de la semaine : une par COMPTE (Arthur, 2026-12-21). Le score est
+ * celui de son programme le plus urgent, ou du compte si aucun programme n'a de
+ * raison propre (même score alors). L'action est la première du compte, sauf si
+ * seule celle du programme est pour cette semaine. À égalité, la santé la plus
+ * basse d'abord. Un compte aux meetings pas encore confirmés n'y entre pas : rien
+ * n'est analysé, son score ne reposerait que sur la santé par défaut (50).
+ */
+export function weeklyPriorities(clients: ClientPortfolioItem[], limit: number): AccountPriorityRow[] {
+  return clients
+    .filter((c) => c.enrichment_status !== "awaiting_meetings")
+    .map((c): AccountPriorityRow => {
+      const p = rankedPrograms([c]).find((r) => r.p.risk || r.p.next_action?.due === "this_week")?.p ?? null;
+      const own = p?.next_action?.due === "this_week" && c.next_action?.due !== "this_week" ? p.next_action : null;
+      return { c, p, priority: programPriority(p, c).score, why: priorityFacts(c, p), next_action: own ?? c.next_action };
+    })
+    .sort((a, b) => b.priority - a.priority || (a.c.health?.score ?? 50) - (b.c.health?.score ?? 50))
+    .slice(0, limit);
 }

@@ -5,18 +5,17 @@ import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { COLORS } from "@/app/clients/_components/theme";
 import { SortButton } from "@/components/ui/data-table";
-import type { ClientPortfolioItem, PortfolioProgram } from "@/lib/clients/portfolio";
+import type { ClientPortfolioItem, PortfolioPlatformProgram } from "@/lib/clients/portfolio";
+import { PROGRAM_MIN_ENROLLED, healthLabel } from "@/lib/clients/platform-programs";
 import type { ClientTier } from "@/lib/clients/tier";
-import { PROGRAM_STATUS_LABELS, type HealthLabel } from "@/lib/clients/types";
 import { HEALTH_STYLE } from "./health-badge";
 import { TierSelect } from "./tier-select";
 import { NotInSheetButton } from "./billing-link-modal";
-import { COACHING_SHORT, STATUS_ORDER } from "./program-rows";
 import { ContractEndCell, HealthDot, LINE, LastTouchCell, PHASE, PriorityCell, SUB, TwoLines, awaitsMeetings, type HubspotState, type PortfolioSort } from "./portfolio-table";
 import { DUE_LABEL } from "../[id]/_components/next-actions-card";
 import { InfoTip } from "../[id]/_components/info-tip";
 import { HealthTip } from "../[id]/_components/score-explain";
-import { fmtDay, fmtEur } from "../[id]/_components/ui";
+import { fmtEur } from "../[id]/_components/ui";
 
 // Liste /clients, "Table calme" (proposition A validée par Arthur le
 // 2026-12-21) : une ligne par compte, 8 colonnes, deux lignes de texte par
@@ -25,8 +24,10 @@ import { fmtDay, fmtEur } from "../[id]/_components/ui";
 // Health (raison et statut de la fiche dessous), Priority, Credits used (usage
 // visible), Billed, Next step, Last touch, Contract end.
 //
-// La flèche à gauche du nom (ou "3 programs") déplie les programmes sur les
-// MÊMES colonnes. Les (i) n'apparaissent qu'au survol de la ligne (toujours visibles sur écran tactile).
+// La flèche à gauche du nom (ou "3 programs") déplie les programmes de la
+// PLATEFORME (ceux des échanges vivent dans Knowledge > Program scope, décision
+// d'Arthur du 2026-12-21) : nom, Health, deux ou trois chiffres, prochaine action
+// seulement si elle est propre au programme, et rien d'autre. Les (i) n'apparaissent qu'au survol de la ligne (toujours visibles sur écran tactile).
 // Un compte dont les meetings ne sont pas confirmés n'affiche que son nom et
 // "Meetings to confirm". Un compte analysé mais relié à aucun compte de la
 // plateforme porte la même pastille, "Platform to link", qui ouvre son onglet
@@ -135,42 +136,80 @@ function NextStep({ title, due, owner, more }: { title: string; due: keyof typeo
   return <TwoLines main={title} title={title} sub={[owner, due ? (owner ? DUE_LABEL[due].toLowerCase() : DUE_LABEL[due]) : null, more > 0 ? `${more} more` : null].filter(Boolean).join(", ")} />;
 }
 
-function programHealthLabel(score: number): HealthLabel {
-  return score >= 70 ? "green" : score >= 40 ? "yellow" : "red";
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+const pctOf = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`;
+
+// Lignes d'un compte déplié : les programmes de moins de 5 inscrits (pas notés)
+// tiennent en une ligne, sauf s'il n'y a qu'eux ou s'il n'y en a qu'un.
+function programLines(programs: PortfolioPlatformProgram[]): { shown: PortfolioPlatformProgram[]; small: PortfolioPlatformProgram[] } {
+  const small = programs.filter((p) => p.enrolled < PROGRAM_MIN_ENROLLED);
+  if (small.length < 2 || small.length === programs.length) return { shown: programs, small: [] };
+  return { shown: programs.filter((p) => p.enrolled >= PROGRAM_MIN_ENROLLED), small };
 }
 
-function ProgramRow({ p, showUsage, onOpen }: { p: PortfolioProgram; showUsage: boolean; onOpen: () => void }) {
-  const rate = p.usage?.enrolled ? Math.round((p.usage.started / p.usage.enrolled) * 100) : null;
-  const label = p.health !== null ? programHealthLabel(p.health) : null;
+function ProgramHealthCell({ p }: { p: PortfolioPlatformProgram }) {
+  const s = p.score;
+  if (s.health === null) {
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: 8, height: 20 }}>
+        <HealthDot label={null} />
+        <span style={{ ...LINE, minWidth: 0, color: COLORS.ink2 }}>{s.reason ?? "Not scored"}</span>
+      </div>
+    );
+  }
+  const label = healthLabel(s.health);
+  const detail = [
+    `Program health: 50% relationship of the account (${s.relationship ?? "not scored"}), 50% usage of the program (${s.usage}).`,
+    ...s.measures.map((m) => `${m.label}: ${m.value}, ${m.score}/100`),
+  ].join("\n");
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, height: 20 }} title={detail}>
+      <HealthDot label={label} />
+      <span style={{ ...LINE, minWidth: 0 }}>
+        {s.health} {HEALTH_STYLE[label].label}
+      </span>
+    </div>
+  );
+}
+
+function ProgramRow({ p, onOpen }: { p: PortfolioPlatformProgram; onOpen: () => void }) {
   return (
     <div role="row" onClick={onOpen} className="ch-acc-grid ch-acc-row ch-acc-sub">
       <div role="cell" className="ch-acc-sticky" style={{ ...cell, paddingLeft: ARROW_W }}>
-        <TwoLines
-          main={p.name}
-          title={p.name}
-          muted={p.status === "turned_off"}
-          sub={sentence([p.type ? COACHING_SHORT[p.type] ?? p.type : null, p.status === "poc" ? "POC" : p.status ? PROGRAM_STATUS_LABELS[p.status].toLowerCase() : "no status", p.risk === "at_risk" ? "at risk" : p.risk === "watch" ? "to watch" : null])}
-        />
+        <TwoLines main={p.name} title={p.name} sub={[p.type === "ai" ? "AI" : "Human", p.start_date ? `since ${MONTH.format(new Date(p.start_date))}` : null].filter(Boolean).join(", ")} />
       </div>
       <div role="cell" style={cell}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }} title={label ? "Program health: account relationship 40%, program usage 40%, account satisfaction 20%" : p.usage ? "Fewer than 5 enrolled users" : "No platform program linked"}>
-          <HealthDot label={label} />
-          <span style={{ ...LINE, ...(label ? null : { color: COLORS.ink2 }) }}>{label ? `${p.health} ${HEALTH_STYLE[label].label}` : "Not scored"}</span>
+        <ProgramHealthCell p={p} />
+      </div>
+      <div role="cell" className="ch-acc-metrics" style={cell}>
+        <TwoLines main={`${pctOf(p.started, p.enrolled)} started`} sub={`${p.started} of ${p.enrolled} users`} title="Users who had a first session, out of those enrolled (platform, all time)" />
+        {p.started > 0 && p.sessions_per_user !== null ? <TwoLines main={p.sessions_per_user.toFixed(1)} sub="sessions/user" title="Sessions per user, on average among those who started" /> : <span />}
+        {p.started > 0 && p.stopped_after_one !== null ? <TwoLines main={pctOf(p.stopped_after_one, p.started)} sub="stopped after 1" title={`${p.stopped_after_one} of the ${p.started} users who started had one session only`} /> : <span />}
+      </div>
+      <div role="cell" className="ch-acc-program-step" style={cell}>
+        {p.next_action ? <NextStep title={p.next_action.title} due={p.next_action.due} owner={p.next_action.owner} more={p.open_actions - 1} /> : null}
+      </div>
+    </div>
+  );
+}
+
+function SmallProgramsRow({ programs, onOpen }: { programs: PortfolioPlatformProgram[]; onOpen: () => void }) {
+  const enrolled = programs.reduce((s, p) => s + p.enrolled, 0);
+  const started = programs.reduce((s, p) => s + p.started, 0);
+  const names = programs.map((p) => p.name).join(", ");
+  return (
+    <div role="row" onClick={onOpen} className="ch-acc-grid ch-acc-row ch-acc-sub">
+      <div role="cell" className="ch-acc-sticky" style={{ ...cell, paddingLeft: ARROW_W }}>
+        <TwoLines main={`${programs.length} smaller programs`} sub={names} title={names} muted />
+      </div>
+      <div role="cell" style={cell}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, height: 20 }}>
+          <HealthDot label={null} />
+          <span style={{ ...LINE, color: COLORS.ink2 }}>Fewer than {PROGRAM_MIN_ENROLLED} users each</span>
         </div>
       </div>
-      <div role="cell" style={cell} />
-      {showUsage && (
-        <div role="cell" style={cell}>
-          {p.usage && rate !== null ? <TwoLines main={`${rate}% started`} sub={`${p.usage.started} of ${p.usage.enrolled}`} title="Users who started, out of those enrolled, platform, all time" /> : <TwoLines main="No data" muted />}
-        </div>
-      )}
-      <div role="cell" style={cell} />
-      <div role="cell" style={cell}>
-        {p.next_action ? <NextStep title={p.next_action.title} due={p.next_action.due} more={p.open_actions - 1} /> : <TwoLines main="No open action" muted />}
-      </div>
-      <div role="cell" style={cell} />
-      <div role="cell" style={cell}>
-        {p.end_date ? <TwoLines main={fmtDay(p.end_date, true)} /> : null}
+      <div role="cell" className="ch-acc-metrics" style={cell}>
+        <TwoLines main={`${pctOf(started, enrolled)} started`} sub={`${started} of ${enrolled} users`} />
       </div>
     </div>
   );
@@ -299,8 +338,11 @@ export function AccountsTable({
                 </div>
               );
             }
-            const programs = [...(c.programs ?? [])].sort((a, b) => (a.status ? STATUS_ORDER[a.status] : 5) - (b.status ? STATUS_ORDER[b.status] : 5));
-            const open = expanded.has(c.id);
+            const programs = c.platform_programs ?? [];
+            const { shown, small } = programLines(programs);
+            // Un seul programme : la page Usage du compte est déjà la sienne.
+            const usage = (id?: number) => router.push(`/clients/${c.id}?tab=usage${id && programs.length > 1 ? `&program=${id}` : ""}`);
+            const open = expanded.has(c.id) && programs.length > 0;
             return (
               <div role="rowgroup" key={c.id}>
                 <div role="row" className="ch-acc-grid ch-acc-row" onClick={() => router.push(`/clients/${c.id}`)}>
@@ -335,7 +377,8 @@ export function AccountsTable({
                     <ContractEndCell client={c} hubspot={hubspot} />
                   </div>
                 </div>
-                {open && programs.map((p) => <ProgramRow key={p.id} p={p} showUsage={showUsage} onOpen={() => router.push(`/clients/${c.id}?tab=knowledge#k-program`)} />)}
+                {open && shown.map((p) => <ProgramRow key={p.id} p={p} onOpen={() => usage(p.id)} />)}
+                {open && small.length > 0 && <SmallProgramsRow programs={small} onOpen={() => usage()} />}
               </div>
             );
           })

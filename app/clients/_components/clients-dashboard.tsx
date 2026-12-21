@@ -1,25 +1,23 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { COLORS } from "@/app/clients/_components/theme";
-import { Select, type SelectOption } from "@/components/ui/select";
-import { programPriority, type ClientPortfolioItem, type PortfolioProgram } from "@/lib/clients/portfolio";
-import { PROGRAM_STATUS_LABELS, PROGRAM_STATUSES, type ProgramStatus } from "@/lib/clients/types";
-import { COACHING_SHORT, ProgramStatusTag, STATUS_ORDER } from "./program-rows";
-import { PHASE } from "./portfolio-table";
+import { SortButton, type SortDir } from "@/components/ui/data-table";
+import { rankedPrograms, weeklyPriorities, type ClientPortfolioItem, type ProgramRow } from "@/lib/clients/portfolio";
+import { healthLabel } from "@/lib/clients/platform-programs";
+import { DUE_ORDER, PHASE, type PortfolioSort } from "./portfolio-table";
+import { WeeklyPriorities } from "./weekly-priorities";
+import { DUE_LABEL } from "../[id]/_components/next-actions-card";
 import { scoreColor } from "../[id]/_components/score-explain";
 import { HEALTH_STYLE, fmtEur } from "../[id]/_components/ui";
 
 // Vue Dashboard de /clients (maquette B validée, "Validated v2") : les chiffres
 // du portefeuille, la répartition par phase et par santé, les priorités de la
-// semaine (un programme par ligne, score de priorité du compte + risque du
-// programme + action due cette semaine), puis tous les programmes, tous
-// comptes confondus. Le facturé de l'année (sheet revenue) tient lieu d'ARR.
+// semaine (weekly-priorities.tsx, une ligne par compte), puis tous les programmes, tous comptes confondus. Les programmes sont ceux de la PLATEFORME,
+// comme dans la liste (Arthur, 2026-12-21) : ceux des échanges vivent dans
+// Knowledge > Program scope. Le facturé de l'année (sheet revenue) tient lieu d'ARR.
 // "Needs platform data" : indicateur demandé à la plateforme, pas encore livré.
-
-type Row = { key: string; p: PortfolioProgram; c: ClientPortfolioItem; priority: number; reasons: string[]; health: number | null };
 
 const ALERT_LABEL: Record<string, string> = {
   low_activation: "Low activation",
@@ -37,7 +35,79 @@ const ALERT_LABEL: Record<string, string> = {
 };
 
 const alertLabels = (c: ClientPortfolioItem) => [...new Set((c.alert_kinds ?? []).map((k) => ALERT_LABEL[k] ?? k))];
+
 const fmtK = (n: number) => (n >= 1000 ? `€${Math.round(n / 1000)}k` : fmtEur(n));
+
+const startRate = (p: ProgramRow["p"]) => (p.enrolled ? (p.started / p.enrolled) * 100 : 0);
+
+// Écart affiché dans la colonne Pace, en points : 0 = "On pace".
+function paceGap(c: ClientPortfolioItem): number | null {
+  const p = c.pace;
+  if (p?.pace == null || p.used_pct === null || p.elapsed_pct === null) return null;
+  return p.pace >= 0.95 && p.pace <= 1.05 ? 0 : Math.round(p.used_pct - p.elapsed_pct);
+}
+
+// Colonnes d'All programs. `firstDir` = sens du premier clic (ce qui demande une
+// action d'abord) ; sans `firstDir`, la colonne n'a pas encore de donnée et ne
+// se trie pas.
+const COLUMNS: Array<{ key: string; label: string; firstDir?: SortDir; title?: string }> = [
+  { key: "account", label: "Account", firstDir: "asc" },
+  { key: "program", label: "Program", firstDir: "asc" },
+  { key: "type", label: "Type", firstDir: "asc" },
+  { key: "health", label: "Health", firstDir: "asc", title: "50% relationship of the account, 50% usage of the program" },
+  { key: "enrolled", label: "Enrolled", firstDir: "desc" },
+  { key: "started", label: "Started", firstDir: "asc", title: "Sorted by share of enrolled users who started" },
+  { key: "active_30d", label: "Active 30d", title: "Needs platform data" },
+  { key: "completion", label: "Completion", title: "Needs platform data" },
+  { key: "pace", label: "Pace", firstDir: "asc", title: "Credits used compared with the contract elapsed. Sorted by gap, furthest behind first" },
+  { key: "alerts", label: "Alerts", firstDir: "desc", title: "Sorted by number of open alerts" },
+  { key: "next_action", label: "Next action", firstDir: "asc", title: "Only when it is about this program. Sorted by due date, this week first" },
+];
+
+// Valeur de tri, celle que la cellule affiche. null = cellule vide.
+function sortValue(r: ProgramRow, key: string): number | string | null {
+  switch (key) {
+    case "account":
+      return r.c.company_name;
+    case "program":
+      return r.p.name;
+    case "type":
+      return r.p.type;
+    case "health":
+      return r.p.score.health;
+    case "enrolled":
+      return r.p.enrolled;
+    case "started":
+      return startRate(r.p);
+    case "pace":
+      return paceGap(r.c);
+    case "alerts":
+      return alertLabels(r.c).length || null;
+    case "next_action": {
+      const a = r.p.next_action;
+      return a ? (a.due ? DUE_ORDER[a.due] : 3) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+// Cellules vides toujours en bas, quel que soit le sens ; à égalité, le plus
+// d'inscrits, puis compte, puis programme.
+function sortRows(rows: ProgramRow[], sort: PortfolioSort): ProgramRow[] {
+  const factor = sort.dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = sortValue(a, sort.key);
+    const vb = sortValue(b, sort.key);
+    if (va !== vb) {
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      const d = typeof va === "string" && typeof vb === "string" ? va.localeCompare(vb) : Number(va) - Number(vb);
+      if (d) return factor * d;
+    }
+    return b.p.enrolled - a.p.enrolled || a.c.company_name.localeCompare(b.c.company_name) || a.p.name.localeCompare(b.p.name);
+  });
+}
 
 function Tile({ label, value, note, tone, needs }: { label: string; value: React.ReactNode; note: string; tone?: string; needs?: boolean }) {
   return (
@@ -82,68 +152,57 @@ const TYPE_FILTERS = [
   { key: "human", label: "Human" },
   { key: "ai", label: "AI" },
 ] as const;
-const STATUS_OPTIONS: SelectOption[] = [{ value: "", label: "All statuses" }, ...PROGRAM_STATUSES.map((s) => ({ value: s, label: PROGRAM_STATUS_LABELS[s] }))];
 
 export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPortfolioItem[]; usageVisible: boolean }) {
   const router = useRouter();
   const [type, setType] = useState<"" | "human" | "ai">("");
-  const [status, setStatus] = useState("");
   const [alertsOnly, setAlertsOnly] = useState(false);
+  const [sort, setSort] = useState<PortfolioSort>({ key: "health", dir: "asc" });
 
-  const all = useMemo<Row[]>(
-    () =>
-      clients.flatMap((c) =>
-        (c.programs ?? []).map((p) => {
-          const pr = programPriority(p, c);
-          return { key: `${c.id}:${p.id}`, p, c, priority: pr.score, reasons: pr.reasons, health: p.health ?? c.health?.score ?? null };
-        }),
-      ),
-    [clients],
-  );
-  const active = all.filter((r) => r.p.status !== "turned_off");
+  const all = useMemo(() => rankedPrograms(clients), [clients]);
 
   // ── Chiffres du portefeuille ──
   const billed = (cs: ClientPortfolioItem[]) => cs.reduce((s, c) => s + (c.billed_current_year ?? 0), 0);
   const totalBilled = billed(clients);
   const highRisk = clients.filter((c) => c.churn_risk === "high");
   const renewals = clients.filter((c) => c.renewal_days !== null && c.renewal_days >= 0 && c.renewal_days <= 90);
-  const live = active.filter((r) => r.p.status === "live");
-  const liveAccounts = clients.filter((c) => (c.programs ?? []).some((p) => p.status === "live") && c.health);
+  const liveAccounts = clients.filter((c) => (c.platform_programs ?? []).length > 0 && c.health);
   const avgHealth = liveAccounts.length ? Math.round(liveAccounts.reduce((s, c) => s + (c.health?.score ?? 0), 0) / liveAccounts.length) : null;
   const greenBilled = billed(clients.filter((c) => c.health?.label === "green"));
-  const enrolled = active.reduce((s, r) => s + (r.p.usage?.enrolled ?? 0), 0);
-  const started = active.reduce((s, r) => s + (r.p.usage?.started ?? 0), 0);
+  const enrolled = all.reduce((s, r) => s + r.p.enrolled, 0);
+  const started = all.reduce((s, r) => s + r.p.started, 0);
   const rated = clients.filter((c) => c.session_rating);
   const ratingCount = rated.reduce((s, c) => s + (c.session_rating?.count ?? 0), 0);
   const rating = ratingCount ? rated.reduce((s, c) => s + (c.session_rating?.avg ?? 0) * (c.session_rating?.count ?? 0), 0) / ratingCount : null;
   const upsellSignals = clients.filter((c) => (c.alert_kinds ?? []).includes("upsell_signal")).length;
 
-  // ── Par phase et par santé (programmes actifs, facturé des comptes) ──
-  const groupBilled = (rows: Row[]) => billed([...new Map(rows.map((r) => [r.c.id, r.c])).values()]);
+  // ── Par phase et par santé (programmes, facturé des comptes) ──
+  const groupBilled = (rows: ProgramRow[]) => billed([...new Map(rows.map((r) => [r.c.id, r.c])).values()]);
   const byPhase: Array<{ label: string; count: number; billed: number; color: string }> = (["onboarding", "running", "renewal"] as const).map((k) => {
-    const rows = active.filter((r) => r.c.health?.phase?.key === k);
+    const rows = all.filter((r) => r.c.health?.phase?.key === k);
     return { label: PHASE[k].label, count: rows.length, billed: groupBilled(rows), color: k === "renewal" ? COLORS.brand : k === "onboarding" ? COLORS.info : COLORS.ink3 };
   });
-  const noPhase = active.filter((r) => !r.c.health?.phase);
+  const noPhase = all.filter((r) => !r.c.health?.phase);
   if (noPhase.length) byPhase.push({ label: "Not computed", count: noPhase.length, billed: groupBilled(noPhase), color: COLORS.ink5 });
-  const healthOf = (r: Row) => (r.health === null ? null : r.health >= 70 ? "green" : r.health >= 40 ? "yellow" : "red");
+  const healthOf = (r: ProgramRow) => (r.p.score.health === null ? null : healthLabel(r.p.score.health));
   const byHealth: Array<{ label: string; count: number; billed: number; color: string }> = (["green", "yellow", "red"] as const).map((k) => {
-    const rows = active.filter((r) => healthOf(r) === k);
+    const rows = all.filter((r) => healthOf(r) === k);
     return { label: k === "green" ? "Healthy" : k === "yellow" ? "Attention" : "Critical", count: rows.length, billed: groupBilled(rows), color: HEALTH_STYLE[k].fg };
   });
-  const notScored = active.filter((r) => healthOf(r) === null);
+  const notScored = all.filter((r) => healthOf(r) === null);
   if (notScored.length) byHealth.push({ label: "Not scored", count: notScored.length, billed: groupBilled(notScored), color: COLORS.ink5 });
 
-  const priorities = [...active].sort((a, b) => b.priority - a.priority).slice(0, 6);
+  const priorities = weeklyPriorities(clients, 6);
 
   const rows = useMemo(
     () =>
-      all
-        .filter((r) => (status ? r.p.status === status : r.p.status !== "turned_off"))
-        .filter((r) => !type || (type === "ai" ? r.p.type === "ia" : r.p.type === "humain" || r.p.type === "hybride"))
-        .filter((r) => !alertsOnly || alertLabels(r.c).length > 0)
-        .sort((a, b) => (a.health ?? 101) - (b.health ?? 101) || (a.p.status ? STATUS_ORDER[a.p.status] : 5) - (b.p.status ? STATUS_ORDER[b.p.status] : 5)),
-    [all, status, type, alertsOnly],
+      sortRows(
+        all
+          .filter((r) => !type || r.p.type === type)
+          .filter((r) => !alertsOnly || alertLabels(r.c).length > 0),
+        sort,
+      ),
+    [all, type, alertsOnly, sort],
   );
 
   const th: React.CSSProperties = { padding: "10px 12px", fontSize: 11.5, fontWeight: 600, color: COLORS.ink2, textAlign: "left", whiteSpace: "nowrap", background: COLORS.bgSoft };
@@ -153,14 +212,14 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(176px, 1fr))", gap: 10 }}>
         <Tile label="Accounts" value={clients.length} note="distinct accounts" />
-        <Tile label="Live programs" value={live.length} note="excl. set up, POC and turned off" />
+        <Tile label="Live programs" value={all.length} note="on the platform, with enrolled users" />
         <Tile label="Billed this year" value={fmtK(totalBilled)} note="revenue sheet, all accounts" />
         <Tile label="Billed at high risk" value={fmtK(billed(highRisk))} note={`${highRisk.length} account${highRisk.length > 1 ? "s" : ""} with a high churn risk`} tone={highRisk.length ? COLORS.err : undefined} />
         <Tile label="Renewals ≤ 90 days" value={renewals.length} note="accounts to renew" tone={renewals.length ? COLORS.warn : undefined} />
         {usageVisible && <Tile label="Upsell signals" value={upsellSignals} note="accounts running out of credits" />}
-        <Tile label="Avg health" value={avgHealth ?? "-"} note="accounts with a live program" tone={scoreColor(avgHealth)} />
+        <Tile label="Avg health" value={avgHealth ?? "-"} note="accounts with a program on the platform" tone={scoreColor(avgHealth)} />
         <Tile label="Healthy billed" value={totalBilled ? `${Math.round((greenBilled / totalBilled) * 100)}%` : "-"} note="billed this year by green accounts" />
-        <Tile label="Avg activation" value={enrolled ? `${Math.round((started / enrolled) * 100)}%` : "-"} note="started / enrolled, linked programs" />
+        <Tile label="Avg activation" value={enrolled ? `${Math.round((started / enrolled) * 100)}%` : "-"} note="started / enrolled, all programs" />
         <Tile label="Active 30d" value="-" note="real recent usage" needs />
         <Tile label="Completion" value="-" note="completed / allocated" needs />
         <Tile label="Session rating" value={rating !== null ? rating.toFixed(1) : "-"} note="last 90 days, linked accounts" />
@@ -171,37 +230,7 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
         <Bars title="By health" rows={byHealth} />
       </div>
 
-      {priorities.length > 0 && (
-        <section className="ds-card" style={{ borderRadius: 14, padding: "16px 18px" }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
-            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: COLORS.ink0 }}>Priorities this week</h2>
-            <span style={{ fontSize: 12, color: COLORS.ink3 }}>Score = low health + alerts + program at risk + renewal soon + billed weight (CSM Sheet rule)</span>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 10 }}>
-            {priorities.map((r, i) => (
-              <Link
-                key={r.key}
-                href={`/clients/${r.c.id}`}
-                style={{ display: "flex", gap: 12, padding: "12px 14px", borderRadius: 12, border: `1px solid ${COLORS.line}`, background: COLORS.bgCard, textDecoration: "none", minWidth: 0 }}
-              >
-                <span style={{ fontSize: 18, fontWeight: 700, color: COLORS.ink3, fontVariantNumeric: "tabular-nums", width: 18 }}>{i + 1}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700, color: COLORS.ink0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {r.c.company_name} <span style={{ fontWeight: 500, color: COLORS.ink3 }}>· {r.p.name}</span>
-                    </span>
-                    <span style={{ fontSize: 14, fontWeight: 700, color: scoreColor(r.health), fontVariantNumeric: "tabular-nums" }}>{r.health ?? "-"}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: COLORS.ink2, marginTop: 4, lineHeight: 1.45 }}>{[...alertLabels(r.c), ...r.reasons].slice(0, 3).join(" · ") || "Account priority"}</div>
-                  {(r.p.next_action ?? r.c.next_action) && (
-                    <div style={{ fontSize: 12.5, color: COLORS.ink0, marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>→ {(r.p.next_action ?? r.c.next_action)?.title}</div>
-                  )}
-                </div>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
+      <WeeklyPriorities rows={priorities} />
 
       <section className="ds-card" style={{ borderRadius: 14, padding: "16px 0 0" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "0 18px 12px" }}>
@@ -213,7 +242,6 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
               </button>
             ))}
           </div>
-          <Select size="sm" options={STATUS_OPTIONS} value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" style={{ width: "auto" }} />
           {usageVisible && (
             <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: COLORS.ink1, cursor: "pointer" }}>
               <input type="checkbox" checked={alertsOnly} onChange={(e) => setAlertsOnly(e.target.checked)} style={{ accentColor: COLORS.primary }} />
@@ -227,10 +255,16 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1180 }}>
             <thead>
-              <tr>
-                {["Account", "Program", "Type", "Status", "Health", "Started", "Active 30d", "Completion", "Pace", "Alerts", "Next action"].map((h) => (
-                  <th key={h} style={th}>
-                    {h}
+              <tr className="ch-acc-head">
+                {COLUMNS.map((c) => (
+                  <th key={c.key} scope="col" style={th} title={c.title} aria-sort={sort.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}>
+                    {c.firstDir ? (
+                      <SortButton sortKey={c.key} sort={sort} onSortChange={setSort} firstDir={c.firstDir}>
+                        {c.label}
+                      </SortButton>
+                    ) : (
+                      c.label
+                    )}
                   </th>
                 ))}
               </tr>
@@ -238,45 +272,45 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ ...td, textAlign: "center", padding: 30, color: COLORS.ink3 }}>
-                    No program matches. Programs are detected from the exchanges at each refresh (Knowledge &gt; Program scope).
+                  <td colSpan={COLUMNS.length} style={{ ...td, textAlign: "center", padding: 30, color: COLORS.ink3 }}>
+                    No program matches. Programs come from the platform, for the accounts linked to it.
                   </td>
                 </tr>
               ) : (
                 rows.map((r) => {
-                  const rate = r.p.usage?.enrolled ? Math.round((r.p.usage.started / r.p.usage.enrolled) * 100) : null;
                   const alerts = alertLabels(r.c);
                   const pace = r.c.pace;
-                  const gap = pace?.used_pct != null && pace.elapsed_pct != null ? Math.round(pace.used_pct - pace.elapsed_pct) : null;
+                  const gap = paceGap(r.c);
+                  const action = r.p.next_action;
                   return (
-                    <tr key={r.key} onClick={() => router.push(`/clients/${r.c.id}`)} style={{ cursor: "pointer" }} className="ch-accounts-row">
+                    <tr key={r.p.id} onClick={() => router.push(`/clients/${r.c.id}?tab=usage&program=${r.p.id}`)} style={{ cursor: "pointer" }} className="ch-accounts-row">
                       <td style={{ ...td, fontWeight: 600, color: COLORS.ink0 }}>{r.c.company_name}</td>
                       <td style={td} title={r.p.name}>
                         {r.p.name}
                       </td>
-                      <td style={td}>{r.p.type ? COACHING_SHORT[r.p.type] ?? r.p.type : "-"}</td>
-                      <td style={td}>
-                        <ProgramStatusTag status={r.p.status as ProgramStatus | null} />
+                      <td style={td}>{r.p.type === "ai" ? "AI" : "Human"}</td>
+                      <td style={{ ...td, fontWeight: r.p.score.health === null ? 400 : 700, color: scoreColor(r.p.score.health), fontVariantNumeric: "tabular-nums" }} title={r.p.score.reason ?? undefined}>
+                        {r.p.score.health ?? "Not scored"}
                       </td>
-                      <td style={{ ...td, fontWeight: 700, color: scoreColor(r.health), fontVariantNumeric: "tabular-nums" }} title={r.p.health !== null ? "Program health" : "Account health (no platform program linked)"}>
-                        {r.health ?? "Not scored"}
-                      </td>
-                      <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>{r.p.usage ? `${r.p.usage.started} · ${rate ?? 0}%` : "-"}</td>
-                      <td style={{ ...td, color: COLORS.ink4 }} title="Needs platform data">
-                        -
+                      <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>{r.p.enrolled}</td>
+                      <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>
+                        {r.p.started} · {Math.round(startRate(r.p))}%
                       </td>
                       <td style={{ ...td, color: COLORS.ink4 }} title="Needs platform data">
                         -
                       </td>
-                      <td style={{ ...td, color: pace?.pace == null ? COLORS.ink4 : pace.pace >= 0.9 ? COLORS.ok : pace.pace >= 0.8 ? COLORS.warn : COLORS.err }}>
-                        {pace?.pace == null ? "-" : pace.pace >= 0.95 && pace.pace <= 1.05 ? "On pace" : gap !== null ? `${gap > 0 ? "+" : "−"}${Math.abs(gap)} pts` : pace.pace.toFixed(2)}
+                      <td style={{ ...td, color: COLORS.ink4 }} title="Needs platform data">
+                        -
+                      </td>
+                      <td style={{ ...td, color: pace?.pace == null || gap === null ? COLORS.ink4 : gap === 0 || pace.pace >= 0.9 ? COLORS.ok : pace.pace >= 0.8 ? COLORS.warn : COLORS.err }}>
+                        {gap === null ? "-" : gap === 0 ? "On pace" : `${gap > 0 ? "+" : "−"}${Math.abs(gap)} pts`}
                       </td>
                       <td style={{ ...td, color: alerts.length ? COLORS.err : COLORS.ink4 }} title={alerts.join(", ")}>
                         {alerts[0] ?? ""}
                         {alerts.length > 1 ? ` +${alerts.length - 1}` : ""}
                       </td>
-                      <td style={td} title={(r.p.next_action ?? r.c.next_action)?.title}>
-                        {(r.p.next_action ?? r.c.next_action)?.title ?? "-"}
+                      <td style={td} title={action ? [action.title, action.due ? DUE_LABEL[action.due] : null].filter(Boolean).join(", ") : undefined}>
+                        {action?.title ?? "-"}
                       </td>
                     </tr>
                   );
@@ -288,7 +322,7 @@ export function ClientsDashboard({ clients, usageVisible }: { clients: ClientPor
       </section>
 
       <p style={{ margin: 0, fontSize: 11.5, color: COLORS.ink3, lineHeight: 1.5 }}>
-        Billed figures from the revenue sheet (this year). Program health = account relationship 40%, program usage 40%, account satisfaction 20%; account health when no platform program is linked. Pace and alerts are account level. Active 30d and completion wait for the platform.
+        Billed figures from the revenue sheet (this year). Programs are those of the platform with enrolled users. Program health = account relationship 50%, program usage 50%, not scored under 5 users or 30 days after the launch. Pace and alerts are account level. Active 30d and completion wait for the platform.
       </p>
     </div>
   );

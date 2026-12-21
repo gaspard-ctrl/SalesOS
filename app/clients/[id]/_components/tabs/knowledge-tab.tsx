@@ -12,6 +12,7 @@ import { TimelinePanel, meetingCount, type ClientMeeting } from "../timeline-pan
 import { FieldRows, FieldsCard, hasMissingKeyField, sectionRefs, type FieldRef } from "../fields-section";
 import { NewsErrors, NewsRow } from "../side-cards";
 import { WhatsNewCard } from "../whats-new-card";
+import { usePlatformPrograms } from "../adoption-client";
 import { ProgramScopePanel } from "../program-scope-panel";
 import { getMissingProgramFields } from "@/lib/clients/program-summary";
 import { BareCards, Card, CardHeader } from "../ui";
@@ -292,6 +293,7 @@ export function KnowledgeTab({
   focus?: { id: string; seq: number } | null;
 }) {
   const { toast } = useToast();
+  const { platformOnly } = usePlatformPrograms(client);
   const [decliningId, setDecliningId] = useState<string | null>(null);
   // Dernier choix gagnant entre un clic dans la sidebar et une demande externe.
   const [picked, setPicked] = useState<{ id: SectionId; at: number } | null>(null);
@@ -341,7 +343,7 @@ export function KnowledgeTab({
 
   const newsItems = client.news?.items ?? [];
   const counts: Partial<Record<SectionId, number>> = {
-    "k-program": client.programs?.length ?? 0,
+    "k-program": (client.programs?.length ?? 0) + platformOnly.length,
     "k-meetings": meetingCount(meetings, client.discovered_claap_recordings ?? []),
     "k-news": newsItems.length,
   };

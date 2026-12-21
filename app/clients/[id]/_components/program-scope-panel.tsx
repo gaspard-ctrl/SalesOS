@@ -22,8 +22,9 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { DetailsToggle, FieldDisplay } from "./field-display";
 import { Card, CardHeader, Tag, TAG_TONES, relativeDays, type TagTone } from "./ui";
-import { useClientAdoption } from "./adoption-client";
-import type { AdoptionProgram } from "@/lib/clients/adoption-types";
+import { usePlatformPrograms } from "./adoption-client";
+import { ProgramLinkSelect } from "./program-link-select";
+import type { ScoredProgram } from "@/lib/clients/platform-programs";
 
 // Knowledge > Program scope : les programmes du compte (un par programme, cf.
 // lib/clients/programs.ts). En haut, un kanban par statut (drag-and-drop pour
@@ -32,6 +33,12 @@ import type { AdoptionProgram } from "@/lib/clients/adoption-types";
 // source plus récente (même règle que les fields). Les champs d'une carte
 // dépendent du type (Human / Hybrid / AI, module Role-play) : cf.
 // PROGRAM_FIELD_DEFINITIONS et programFieldApplies.
+//
+// Seul endroit où les programmes des échanges et ceux de la plateforme sont
+// réunis (décision d'Arthur du 2026-12-21) : un programme connu des deux côtés =
+// une carte, avec ses chiffres ; un programme que la plateforme est seule à
+// connaître = colonne Live du kanban et bloc "Only on the platform". Le
+// rapprochement est fait par lib/clients/platform-programs.ts.
 
 const STATUS_TONE: Record<ProgramStatus, TagTone> = {
   not_started: "neutral",
@@ -184,14 +191,36 @@ function BoardCard({
   );
 }
 
+// Programme connu de la plateforme seulement : lancé avec des inscrits, donc
+// Live. Pas déplaçable, son statut n'est pas le nôtre.
+const BOARD_PLATFORM_MAX = 4;
+function PlatformBoardCard({ x }: { x: ScoredProgram }) {
+  return (
+    <button
+      type="button"
+      onClick={() => document.getElementById("program-platform-only")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+      title="Known from the platform only, click to see it"
+      style={{ textAlign: "left", background: COLORS.bgCard, border: `1px dashed ${COLORS.lineStrong}`, borderRadius: 10, padding: "9px 10px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}
+    >
+      <span style={{ fontSize: 12.5, fontWeight: 650, color: COLORS.ink0, lineHeight: 1.35, overflowWrap: "anywhere" }}>{x.name}</span>
+      <span style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+        <Tag style={{ fontSize: 10, padding: "0 6px" }}>{x.p.coaching_type === "ai" ? "AI" : "Human"}</Tag>
+        <Tag style={{ fontSize: 10, padding: "0 6px" }}>Platform</Tag>
+      </span>
+    </button>
+  );
+}
+
 function Board({
   client,
   programs,
+  platformOnly,
   statusOf,
   onMove,
 }: {
   client: ClientRow;
   programs: ClientProgram[];
+  platformOnly: ScoredProgram[];
   statusOf: (p: ClientProgram) => ProgramStatus | null;
   onMove: (program: ClientProgram, status: ProgramStatus) => void;
 }) {
@@ -204,6 +233,7 @@ function Board({
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${PROGRAM_STATUSES.length}, minmax(148px, 1fr))`, gap: 10, minWidth: 5 * 148 + 40 }}>
         {PROGRAM_STATUSES.map((status) => {
           const items = programs.filter((p) => statusOf(p) === status);
+          const extra = status === "live" ? platformOnly : [];
           const tone = TAG_TONES[STATUS_TONE[status]];
           const over = overCol === status;
           return (
@@ -242,7 +272,7 @@ function Board({
                 <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: COLORS.ink2 }}>
                   {PROGRAM_STATUS_LABELS[status]}
                 </span>
-                <span style={{ marginLeft: "auto", fontSize: 11, color: COLORS.ink3, fontVariantNumeric: "tabular-nums" }}>{items.length}</span>
+                <span style={{ marginLeft: "auto", fontSize: 11, color: COLORS.ink3, fontVariantNumeric: "tabular-nums" }}>{items.length + extra.length}</span>
               </div>
               {items.map((p) => (
                 <BoardCard
@@ -262,6 +292,10 @@ function Board({
                   }}
                 />
               ))}
+              {extra.slice(0, BOARD_PLATFORM_MAX).map((x) => (
+                <PlatformBoardCard key={x.p.program_id} x={x} />
+              ))}
+              {extra.length > BOARD_PLATFORM_MAX && <span style={{ fontSize: 12, color: COLORS.ink3, padding: "0 2px" }}>+{extra.length - BOARD_PLATFORM_MAX} more on the platform</span>}
             </div>
           );
         })}
@@ -310,29 +344,61 @@ function StatusSelect({ value, onChange, disabled }: { value: ProgramStatus | nu
   );
 }
 
-// Usage plateforme d'un programme (maquette C validée) : somme des programmes
-// plateforme reliés à ce programme (éditions successives). Affiché seulement
-// quand l'usage est visible et que le compte a des programmes plateforme.
-function PlatformUsageLine({ linked, hasPlatformPrograms }: { linked: AdoptionProgram[]; hasPlatformPrograms: boolean }) {
-  if (!hasPlatformPrograms) return null;
+// Chiffres d'un programme de la plateforme, en une phrase.
+function platformFigures(x: ScoredProgram): string {
+  const u = x.p.usage;
+  if (!u) return "";
+  const rate = u.enrolled ? Math.round((u.started / u.enrolled) * 100) : 0;
+  return `${u.started} of ${u.enrolled} started (${rate}%)${u.started && u.avg_sessions_per_started !== null ? `, ${u.avg_sessions_per_started.toFixed(1)} sessions per user` : ""}`;
+}
+
+// Programmes de la plateforme qui correspondent à celui de la carte (éditions
+// successives, langues...). Affiché seulement quand l'usage est visible et que le
+// compte est relié à la plateforme.
+function PlatformLines({ linked, status }: { linked: ScoredProgram[]; status: ProgramStatus | null }) {
+  const tag = <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: COLORS.ink3, flexShrink: 0 }}>Platform</span>;
   if (linked.length === 0) {
-    return <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }}>Platform usage: no platform program linked (Usage tab, Programs on the platform).</div>;
+    return (
+      <div style={{ marginTop: 8, display: "flex", alignItems: "baseline", gap: 8, fontSize: 12.5, color: COLORS.ink3 }}>
+        {tag}
+        {status === "live" || status === "poc" ? "No matching program found on the platform." : status === "turned_off" ? "No matching program with enrolled users." : "Not on the platform yet."}
+      </div>
+    );
   }
-  const enrolled = linked.reduce((a, x) => a + (x.usage?.enrolled ?? 0), 0);
-  const started = linked.reduce((a, x) => a + (x.usage?.started ?? 0), 0);
-  const sessions = linked.reduce((a, x) => a + (x.usage?.avg_sessions_per_started ?? 0) * (x.usage?.started ?? 0), 0);
-  const rate = enrolled ? Math.round((started / enrolled) * 100) : null;
   return (
-    <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, color: COLORS.ink1 }}>
-      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: COLORS.ink3 }}>Platform</span>
-      <span style={{ fontVariantNumeric: "tabular-nums" }}>
-        <b>{enrolled}</b> enrolled · <b>{started}</b> started{rate !== null ? ` (${rate}%)` : ""}
-        {started ? ` · ${(sessions / started).toFixed(1)} sessions per user` : ""}
-      </span>
-      <span style={{ fontSize: 11.5, color: COLORS.ink3 }} title={linked.map((x) => x.name ?? `#${x.program_id}`).join(", ")}>
-        from {linked.length} platform program{linked.length > 1 ? "s" : ""}, all time
-      </span>
+    <div style={{ marginTop: 8, display: "flex", alignItems: "baseline", gap: 8, fontSize: 12.5, color: COLORS.ink1 }}>
+      {tag}
+      <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+        {linked.map((x) => (
+          <span key={x.p.program_id} style={{ fontVariantNumeric: "tabular-nums" }}>
+            <b style={{ fontWeight: 600, color: COLORS.ink0 }}>{x.p.name?.trim() || x.name}</b>, {platformFigures(x)}
+          </span>
+        ))}
+      </div>
     </div>
+  );
+}
+
+// Programmes que la plateforme est seule à connaître : pas d'infos à remplir,
+// un admin peut les rattacher à un programme des échanges.
+function PlatformOnlyCard({ client, programs, isAdmin, onLinked }: { client: ClientRow; programs: ScoredProgram[]; isAdmin: boolean; onLinked: () => void }) {
+  return (
+    <section id="program-platform-only" style={{ border: `1px solid ${COLORS.line}`, borderRadius: 12, padding: "14px 18px 8px", background: COLORS.bgCard, scrollMarginTop: 24 }}>
+      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: COLORS.ink0, letterSpacing: "-0.01em" }}>Only on the platform</h3>
+      <div style={{ fontSize: 12.5, color: COLORS.ink2, margin: "3px 0 8px" }}>
+        Running on the platform, but not matched to a program heard in the conversations.
+        {isAdmin && (client.programs ?? []).length > 0 && " Pick one if it is the same."}
+      </div>
+      {programs.map((x) => (
+        <div key={x.p.program_id} style={{ display: "flex", alignItems: "center", gap: "6px 14px", flexWrap: "wrap", padding: "9px 0", borderTop: `1px solid ${COLORS.line}`, fontSize: 13 }}>
+          <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+            <span style={{ fontWeight: 600, color: COLORS.ink0 }}>{x.name}</span> <span style={{ color: COLORS.ink3 }}>{x.p.coaching_type === "ai" ? "AI" : "Human"}</span>
+            <div style={{ fontSize: 12.5, color: COLORS.ink2, fontVariantNumeric: "tabular-nums" }}>{platformFigures(x)}</div>
+          </div>
+          {isAdmin && (client.programs ?? []).length > 0 && <ProgramLinkSelect clientId={client.id} p={x.p} programs={client.programs} isAdmin onChanged={onLinked} emptyLabel="Not in the conversations" />}
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -349,8 +415,8 @@ function ProgramCard({
   status: ProgramStatus | null;
   onStatus: (s: ProgramStatus) => void;
   onUpdated: () => void;
-  // Programmes plateforme du compte (usage visible), null sinon.
-  platform: AdoptionProgram[] | null;
+  // Programmes plateforme du compte (usage visible et compte relié), null sinon.
+  platform: ScoredProgram[] | null;
 }) {
   const { toast } = useToast();
   const active = status !== "turned_off";
@@ -504,12 +570,7 @@ function ProgramCard({
       {program.aliases.length > 0 && (
         <div style={{ marginTop: 6, fontSize: 12, color: COLORS.ink3 }}>Also known as: {program.aliases.join(", ")}</div>
       )}
-      {platform && (
-        <PlatformUsageLine
-          linked={platform.filter((x) => x.client_program_id === program.id && x.launched && !x.is_archived)}
-          hasPlatformPrograms={platform.some((x) => x.launched && !x.is_archived)}
-        />
-      )}
+      {platform && <PlatformLines linked={platform.filter((x) => x.p.client_program_id === program.id)} status={status} />}
 
       {open && (
         <div style={{ marginTop: 10 }}>
@@ -554,8 +615,7 @@ export function ProgramScopePanel({
   refreshing?: boolean;
 }) {
   const { toast } = useToast();
-  const { data: usageView } = useClientAdoption(client.id);
-  const platform = usageView?.visible ? usageView.adoption?.programs ?? null : null;
+  const { platform, platformOnly, isAdmin, reload: reloadUsage } = usePlatformPrograms(client);
   // Statuts déplacés, affichés tout de suite en attendant la fiche relue.
   const [moved, setMoved] = useState<Record<string, ProgramStatus>>({});
   const [adding, setAdding] = useState<string | null>(null);
@@ -617,7 +677,7 @@ export function ProgramScopePanel({
   const meta = !supported
     ? undefined
     : detectedAt
-      ? `${programs.length} program${programs.length > 1 ? "s" : ""} · detected ${relativeDays(detectedAt)}`
+      ? `${programs.length} from the conversations${platformOnly.length ? `, ${platformOnly.length} more on the platform` : ""} · detected ${relativeDays(detectedAt)}`
       : "Not detected from the conversations yet";
 
   const right = supported ? (
@@ -674,15 +734,16 @@ export function ProgramScopePanel({
             </div>
           )}
 
-          {programs.length === 0 ? (
+          {programs.length === 0 && (
             <div style={{ fontSize: 13, color: COLORS.ink3, lineHeight: 1.55, maxWidth: "70ch" }}>
               {detectedAt
                 ? "No program found in the conversations. Add one by hand, or re-detect after the next exchanges."
                 : "Programs have not been detected yet. Detect them now, or wait for the next refresh (every Monday)."}
             </div>
-          ) : (
+          )}
+          {(programs.length > 0 || platformOnly.length > 0) && (
             <>
-              <Board client={client} programs={programs} statusOf={statusOf} onMove={(p, s) => void move(p, s)} />
+              <Board client={client} programs={programs} platformOnly={platformOnly} statusOf={statusOf} onMove={(p, s) => void move(p, s)} />
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {ordered.map((p) => (
                   <ProgramCard
@@ -695,6 +756,7 @@ export function ProgramScopePanel({
                     platform={platform}
                   />
                 ))}
+                {platformOnly.length > 0 && <PlatformOnlyCard client={client} programs={platformOnly} isAdmin={isAdmin} onLinked={reloadUsage} />}
               </div>
             </>
           )}

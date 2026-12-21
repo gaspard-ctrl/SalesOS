@@ -63,7 +63,7 @@ function statusOrder(c: ClientPortfolioItem): number {
 }
 
 // Échéance de la prochaine action, la plus urgente d'abord ; sans échéance ensuite.
-const DUE_ORDER: Record<keyof typeof DUE_LABEL, number> = { this_week: 0, next_2_weeks: 1, this_month: 2 };
+export const DUE_ORDER: Record<keyof typeof DUE_LABEL, number> = { this_week: 0, next_2_weeks: 1, this_month: 2 };
 
 function personKey(name: string | null, email: string | null): string | null {
   return (name || email)?.toLowerCase() ?? null;

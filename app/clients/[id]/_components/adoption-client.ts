@@ -2,6 +2,9 @@
 
 import useSWR from "swr";
 import type { AdoptionMode, ClientAdoption, ClientAlertRow } from "@/lib/clients/adoption-types";
+import { accountPrograms, type ScoredProgram } from "@/lib/clients/platform-programs";
+import type { ClientRow } from "@/lib/clients/types";
+import { parisToday } from "@/lib/platform/windows";
 
 // Données et actions de l'usage plateforme côté navigateur (onglet Usage,
 // carte santé, points de vigilance). Une seule clé SWR par fiche : toutes les
@@ -52,6 +55,20 @@ export function useClientAdoption(clientId: string, opts: { poll?: boolean } = {
   });
 }
 
+/**
+ * Knowledge > Program scope : programmes de la plateforme avec des inscrits,
+ * rapprochés de ceux des échanges. `platform` null = usage pas visible, ou compte
+ * pas relié à la plateforme. `platformOnly` = sans équivalent dans les échanges.
+ */
+export function usePlatformPrograms(client: ClientRow): { platform: ScoredProgram[] | null; platformOnly: ScoredProgram[]; isAdmin: boolean; reload: () => void } {
+  const { data, mutate } = useClientAdoption(client.id);
+  const platform =
+    data?.visible && data.links.length > 0 && data.adoption
+      ? accountPrograms({ programs: data.adoption.programs, clientPrograms: client.programs, companyName: client.company_name, relationship: null, today: parisToday() })
+      : null;
+  return { platform, platformOnly: (platform ?? []).filter((x) => !x.p.client_program_id || x.p.orphan_link), isAdmin: !!data?.is_admin, reload: () => void mutate() };
+}
+
 async function send<T>(url: string, method: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
@@ -83,12 +100,12 @@ export function linkPlatformProgram(clientId: string, programId: number, clientP
   return send<{ ok: true }>(`/api/clients/${clientId}/platform-programs`, "POST", { program_id: programId, client_program_id: clientProgramId });
 }
 
-/** Export CSV des entreprises choisies : le navigateur télécharge le fichier rendu par la route. */
-export async function downloadPlatformExport(companyIds: number[]): Promise<void> {
+/** Export CSV des entreprises ou des programmes choisis : le navigateur télécharge le fichier rendu par la route. */
+export async function downloadPlatformExport(by: "company" | "program", ids: number[]): Promise<void> {
   const res = await fetch("/api/platform/export", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ company_ids: companyIds }),
+    body: JSON.stringify(by === "program" ? { program_ids: ids } : { company_ids: ids }),
   });
   if (!res.ok) {
     const json = (await res.json().catch(() => ({}))) as { error?: string };

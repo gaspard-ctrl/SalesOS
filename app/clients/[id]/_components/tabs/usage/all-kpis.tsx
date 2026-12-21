@@ -2,10 +2,11 @@
 
 import { COLORS } from "@/app/clients/_components/theme";
 import type { ClientAdoption } from "@/lib/clients/adoption-types";
+import type { ScoredProgram } from "@/lib/clients/platform-programs";
 import type { CoachingType, RatingStat, UsageCounts } from "@/lib/platform/normalize";
 import { fmtYmd, type PeriodKey } from "@/lib/platform/windows";
 import { Card } from "../../ui";
-import { byLeftToStart, isActiveProgram, programName } from "./programs-card";
+import { byLeftToStart } from "./programs-card";
 import { FIRST, Head, Kpi, LAST, LEVEL_COLOR, STEP_COLORS, TD, TH, cameBack, consumptionColor, fmtN, fmtP, notJudged, onboardingOf, programNotJudged, rate, startColor } from "./shared";
 
 // Vue "All KPIs" de l'onglet Usage (demande d'Arthur du 2026-12-21, pour les
@@ -14,7 +15,7 @@ import { FIRST, Head, Kpi, LAST, LEVEL_COLOR, STEP_COLORS, TD, TH, cameBack, con
 
 const PERIODS: PeriodKey[] = ["all", "contract", "d90", "d30"];
 
-function WhereUsersStop({ u, judged }: { u: UsageCounts; judged: boolean }) {
+export function WhereUsersStop({ u, judged, returns = true }: { u: UsageCounts; judged: boolean; returns?: boolean }) {
   const onb = onboardingOf(u);
   const steps = [
     { label: "Enrolled", n: u.enrolled, color: STEP_COLORS[0] },
@@ -25,7 +26,7 @@ function WhereUsersStop({ u, judged }: { u: UsageCounts; judged: boolean }) {
         ]
       : []),
     { label: "Had a first session", n: u.started, color: STEP_COLORS[3] },
-    { label: "Came back", n: cameBack(u), color: STEP_COLORS[4] },
+    ...(returns ? [{ label: "Came back", n: cameBack(u), color: STEP_COLORS[4] }] : []),
   ];
   return (
     <Card padding="16px 20px 20px">
@@ -184,8 +185,8 @@ function RightNow({ adoption, type }: { adoption: ClientAdoption; type: Coaching
   );
 }
 
-function ByProgram({ adoption, type }: { adoption: ClientAdoption; type: CoachingType }) {
-  const rows = adoption.programs.filter((p) => isActiveProgram(p) && p.coaching_type === type).sort(byLeftToStart);
+function ByProgram({ adoption, type, programs }: { adoption: ClientAdoption; type: CoachingType; programs: ScoredProgram[] }) {
+  const rows = programs.filter(({ p }) => p.coaching_type === type).sort((a, b) => byLeftToStart(a.p, b.p));
   const human = type === "human";
   const heads = ["Enrolled", "Started", "Within 30 days", "First session after", "Sessions / user", "Stopped after 1", ...(human ? ["Ongoing", "Completed", "Paused"] : [])];
   return (
@@ -209,7 +210,7 @@ function ByProgram({ adoption, type }: { adoption: ClientAdoption; type: Coachin
               </tr>
             </thead>
             <tbody>
-              {rows.map((p) => {
+              {rows.map(({ p, name }) => {
                 const u = p.usage as UsageCounts;
                 const cells: React.ReactNode[] = [
                   fmtN(u.enrolled),
@@ -223,7 +224,7 @@ function ByProgram({ adoption, type }: { adoption: ClientAdoption; type: Coachin
                 return (
                   <tr key={p.program_id}>
                     <th scope="row" style={{ ...TD, ...FIRST, fontWeight: 500 }}>
-                      {programName(p)}
+                      {name}
                     </th>
                     {cells.map((c, i) => (
                       <td key={i} style={{ ...TD, ...(i === cells.length - 1 ? LAST : {}) }}>
@@ -241,14 +242,14 @@ function ByProgram({ adoption, type }: { adoption: ClientAdoption; type: Coachin
   );
 }
 
-export function AllKpis({ adoption, type }: { adoption: ClientAdoption; type: CoachingType }) {
+export function AllKpis({ adoption, type, programs }: { adoption: ClientAdoption; type: CoachingType; programs: ScoredProgram[] }) {
   const u = adoption.usage[type]?.all?.usage ?? null;
   return (
     <>
       {u && <WhereUsersStop u={u} judged={!notJudged(adoption, type, "all")} />}
       <ByPeriod adoption={adoption} type={type} />
       <RightNow adoption={adoption} type={type} />
-      <ByProgram adoption={adoption} type={type} />
+      <ByProgram adoption={adoption} type={type} programs={programs} />
     </>
   );
 }

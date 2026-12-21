@@ -161,9 +161,16 @@ export type AdoptionProgram = {
   client_program_name: string | null;
   // Lien vers un ClientProgram supprimé ou fusionné : jamais perdu en silence.
   orphan_link: boolean;
+  // D'où vient le lien : fixé à la main, posé par le lot du lundi (auto), retrouvé
+  // à la lecture par le nom (name, cf. platform-programs.ts), ou délié à la main
+  // (none). Absent : calcul d'avant ce champ.
+  link_method?: "manual" | "auto" | "name" | "none" | null;
   usage: UsageCounts | null;
   fetched_at: string | null;
 };
+
+// platform_program_links.client_program_id d'un programme délié à la main.
+export const NO_PROGRAM_LINK = "none";
 
 export type ConsumptionInfo = {
   contract_start: string | null;

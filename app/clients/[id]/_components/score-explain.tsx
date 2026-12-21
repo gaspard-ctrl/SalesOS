@@ -13,6 +13,7 @@ import {
 } from "@/lib/clients/adoption-types";
 import type { Health, HealthPillar } from "@/lib/clients/types";
 import { RELATIONSHIP_TONE_WEIGHT, relationshipOf } from "@/lib/clients/health";
+import { PROGRAM_MIN_STARTED, type ProgramScore } from "@/lib/clients/platform-programs";
 
 // Health complet (fiche) ou compact (liste /clients) : la bulle n'utilise que ces champs.
 export type HealthTipInput = Pick<Health, "score"> &
@@ -207,6 +208,31 @@ function pillarLine(p: HealthPillar) {
       <span style={{ color: COLORS.ink3, fontVariantNumeric: "tabular-nums" }}>× {pct(p.effective_weight)}</span>
       <span style={{ fontVariantNumeric: "tabular-nums", minWidth: 38, textAlign: "right", color: COLORS.ink1 }}>{p.contribution !== null ? `= ${Math.round(p.contribution)}` : ""}</span>
     </div>
+  );
+}
+
+/** Santé d'un programme de la plateforme (lib/clients/platform-programs.ts). */
+export function ProgramHealthTip({ score }: { score: ProgramScore }) {
+  const lines = [
+    { label: "Relationship of the account", value: "same for all its programs", score: score.relationship },
+    { label: "Usage of the program", value: "average of activation and retention", score: score.usage },
+  ];
+  return (
+    <>
+      <TipTitle sub="50% relationship of the account + 50% usage of the program. Ratings are not counted: the platform only gives them for the whole account.">
+        Program health: {score.health ?? "not scored"}
+      </TipTitle>
+      {score.reason && <Muted style={{ marginTop: 6, color: COLORS.warn }}>{score.reason}</Muted>}
+      {[...lines, ...score.measures].map((m) => (
+        <div key={m.label} style={{ display: "flex", alignItems: "baseline", gap: 8, padding: "5px 0", borderTop: `1px solid ${COLORS.line}`, color: COLORS.ink1 }}>
+          <span style={{ flex: 1 }}>
+            {m.label} <span style={{ color: COLORS.ink3 }}>{m.value}</span>
+          </span>
+          <Num color={scoreColor(m.score)}>{m.score ?? "-"}</Num>
+        </div>
+      ))}
+      {score.usage !== null && score.retention === null && <Muted style={{ marginTop: 6 }}>Fewer than {PROGRAM_MIN_STARTED} users started: only the start rate counts for now.</Muted>}
+    </>
   );
 }
 

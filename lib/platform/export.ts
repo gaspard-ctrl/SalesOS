@@ -1,25 +1,33 @@
-// Export des données plateforme : une ligne par entreprise, une colonne par
-// chiffre (bouton "Export CSV" de l'onglet Usage, /api/platform/export, outil
-// get_platform_companies). Lit les snapshots stockés, jamais l'API plateforme.
+// Export des données plateforme : une ligne par entreprise ou une ligne par
+// programme, au choix, une colonne par chiffre (bouton "Export CSV" de l'onglet
+// Usage, /api/platform/export, outil get_platform_companies). Lit les snapshots
+// stockés, jamais l'API plateforme.
 //
 // Ce que chaque entreprise a :
 //   - toutes : chiffres actuels human et AI (snapshot de la nuit) ;
 //   - reliées à une fiche client : en plus les périodes, les notes et les
 //     programmes. Une entreprise non reliée a ces cellules vides, et la colonne
 //     "Periods, ratings and programs" dit pourquoi : jamais un 0 trompeur.
+// Ce que chaque programme a (buildProgramExport) : ses chiffres depuis le début.
+// Périodes, crédits et notes n'existent que pour toute l'entreprise.
 // Règles de lecture des chiffres : lib/platform/normalize.ts.
 
 import { db } from "@/lib/db";
 import type { SnapshotRow } from "@/lib/clients/adoption";
+import type { AdoptionProgram } from "@/lib/clients/adoption-types";
+import { accountPrograms, stoppedAfterOne } from "@/lib/clients/platform-programs";
+import { upgradePrograms } from "@/lib/clients/programs";
+import type { ClientProgram } from "@/lib/clients/types";
 import type { CsvCell } from "@/lib/csv/write";
-import { pct, usageFromRaw, type CoachingType, type RawKpiRow } from "./normalize";
+import { pct, programType, usageFromRaw, type CoachingType, type RawKpiRow } from "./normalize";
 import { loadCompanies, loadLatestSnapshots, loadLinks, loadPrograms, type PlatformCompanyRow, type ProgramRow } from "./store";
 import { parisToday, type WindowKey } from "./windows";
 
 export type ExportColumn = { key: string; label: string };
 export type PlatformExport = {
   columns: ExportColumn[];
-  rows: Array<{ company_id: number; name: string; cells: Record<string, CsvCell> }>;
+  // id : entreprise ou programme plateforme, selon l'export demandé.
+  rows: Array<{ id: number; name: string; cells: Record<string, CsvCell> }>;
 };
 
 /** Entreprise proposée dans le choix de l'export. */
@@ -30,6 +38,25 @@ export type ExportCompany = {
   ai_users: number | null;
   linked_client: { id: string; name: string } | null;
   status: string;
+};
+
+/** Programme proposé dans le choix de l'export : lancé, avec des inscrits, comme à l'écran. */
+export type ExportProgram = {
+  program_id: number;
+  // Nom affiché dans l'onglet Usage. platform_name : le nom brut, souvent vide ou "default".
+  name: string;
+  platform_name: string | null;
+  // Programme des échanges qui lui correspond (Knowledge > Program scope).
+  client_program: string | null;
+  company_id: number;
+  company_name: string;
+  linked_client: { id: string; name: string };
+  type: "Human" | "AI" | "Hybrid";
+  // Ce que ses chiffres comptent : un programme hybride est lu en human.
+  figures: CoachingType;
+  start_date: string | null;
+  end_date: string | null;
+  users: number;
 };
 
 type Field = [key: string, label: string];
@@ -129,6 +156,26 @@ const PROGRAMS: ExportColumn[] = [
   { key: "programs.detail", label: "Program details" },
 ];
 const ANOMALIES: ExportColumn = { key: "anomalies", label: "Data anomalies" };
+
+// Export par programme : un programme n'a qu'un type de chiffres, donc un seul
+// jeu de colonnes. Pas de crédits : la plateforme ignore le filtre programme et
+// répète ceux de l'entreprise, qui se compteraient plusieurs fois dans une somme.
+const PROGRAM_COLUMNS: ExportColumn[] = [
+  { key: "company", label: "Platform company" },
+  { key: "program", label: "Program" },
+  { key: "client", label: "Linked client" },
+  { key: "type", label: "Program type" },
+  { key: "figures", label: "Figures cover" },
+  { key: "start_date", label: "Start date" },
+  { key: "end_date", label: "End date" },
+  { key: "as_of", label: "Figures as of" },
+  ...[...KPI_FIELDS, ...COACH_FIELDS, ...STATUS_FIELDS].map(([key, label]) => ({ key, label: key === "single_session_no_followup" ? "Stopped after one session" : label })),
+  { key: "platform_name", label: "Name on the platform" },
+  { key: "client_program", label: "Program in the conversations" },
+  { key: "program_id", label: "Platform program ID" },
+  { key: "company_id", label: "Platform company ID" },
+  ANOMALIES,
+];
 
 type Block = { prefix: string; title: string; source: "kpi" | "ratings"; type: CoachingType | "all"; window: WindowKey; fields: Field[] };
 
@@ -243,9 +290,44 @@ export function buildPlatformExport(input: {
       cells["programs.detail"] = programs.map((p) => programText(p, snaps)).join(" | ") || null;
     }
     cells.anomalies = [...anomalies].map(([a, where]) => `${a} (${where.join(", ")})`).join(" | ") || null;
-    return { company_id: c.company_id, name: c.name, cells };
+    return { id: c.company_id, name: c.name, cells };
   });
   return { columns, rows };
+}
+
+/** Une ligne par programme, chiffres depuis le début (pur). */
+export function buildProgramExport(programs: ExportProgram[], snapshots: SnapshotRow[]): PlatformExport {
+  const snapOf = new Map(snapshots.filter((s) => s.source === "kpi" && s.window_key === "all" && s.program_id !== 0).map((s) => [`${s.program_id}|${s.coaching_type}`, s]));
+  const rows = programs.map((p) => {
+    const snap = snapOf.get(`${p.program_id}|${p.figures}`);
+    const cells: Record<string, CsvCell> = {
+      company: p.company_name,
+      program: p.name,
+      client: p.linked_client.name,
+      type: p.type,
+      figures: p.figures === "ai" ? "AI" : "Human",
+      start_date: p.start_date?.slice(0, 10) ?? null,
+      end_date: p.end_date?.slice(0, 10) ?? null,
+      as_of: snap?.snapshot_date ?? "No recent figures",
+      platform_name: p.platform_name,
+      client_program: p.client_program,
+      program_id: p.program_id,
+      company_id: p.company_id,
+    };
+    if (snap) {
+      const payload = snap.payload as RawKpiRow;
+      // Sans les crédits, qui sont ceux de l'entreprise : une surconsommation
+      // n'est pas une anomalie du programme.
+      const u = usageFromRaw({ ...payload, credits_total: null, credits_used: null });
+      // Coachs et statuts : toujours 0 en AI côté plateforme, donc vides.
+      for (const [k] of p.figures === "ai" ? KPI_FIELDS : [...KPI_FIELDS, ...COACH_FIELDS, ...STATUS_FIELDS]) cells[k] = value(payload[k]);
+      cells.avg_days_to_first_session = u.avg_days_to_first;
+      cells.single_session_no_followup = stoppedAfterOne(p.figures, u);
+      cells.anomalies = u.anomalies.join(" | ") || null;
+    }
+    return { id: p.program_id, name: p.name, cells };
+  });
+  return { columns: PROGRAM_COLUMNS, rows };
 }
 
 function blockColumns(b: Block): ExportColumn[] {
@@ -295,4 +377,59 @@ export async function loadPlatformExport(companyIds: number[]): Promise<Platform
   ]);
   companies.sort((a, b) => a.name.localeCompare(b.name));
   return buildPlatformExport({ companies, snapshots, programs, clientOf });
+}
+
+const PROGRAM_TYPE: Record<string, ExportProgram["type"]> = { ai: "AI", hybrid: "Hybrid" };
+
+/**
+ * Programmes à proposer, par entreprise puis par nombre d'inscrits : les mêmes,
+ * sous les mêmes noms, que l'onglet Usage (accountPrograms). Ils n'existent que
+ * pour les entreprises reliées à une fiche, donc lisibles par tous.
+ * `without_users` : programmes laissés de côté (pas lancés, ou sans inscrit).
+ */
+export async function listExportPrograms(): Promise<{ programs: ExportProgram[]; without_users: number }> {
+  const links = await loadLinks();
+  if (links.length === 0) return { programs: [], without_users: 0 };
+  const companyIds = links.map((l) => l.company_id);
+  const [companies, stored, clients] = await Promise.all([
+    loadCompanies(companyIds),
+    loadPrograms(companyIds),
+    db.from("clients").select("id, company_name, programs, adoption_programs:adoption->programs").in("id", [...new Set(links.map((l) => l.client_id))]),
+  ]);
+  if (clients.error) throw new Error(`clients read failed: ${clients.error.message}`);
+  const clientOf = new Map(links.map((l) => [l.company_id, l.client_id]));
+  const companyOf = new Map(companies.map((c) => [c.company_id, c.name]));
+  const storedOf = new Map(stored.map((p) => [p.program_id, p]));
+  type Row = { id: string; company_name: string; programs: ClientProgram[] | null; adoption_programs: AdoptionProgram[] | null };
+  const programs = ((clients.data ?? []) as unknown as Row[]).flatMap((c) =>
+    accountPrograms({ programs: c.adoption_programs ?? [], clientPrograms: upgradePrograms(c.programs), companyName: c.company_name, relationship: null, today: parisToday() })
+      // Entreprise reliée ailleurs depuis le dernier calcul de la fiche.
+      .filter(({ p }) => clientOf.get(p.company_id) === c.id)
+      .map(({ p, name }): ExportProgram => {
+        const raw = storedOf.get(p.program_id);
+        return {
+          program_id: p.program_id,
+          name,
+          platform_name: p.name,
+          client_program: p.client_program_name,
+          company_id: p.company_id,
+          company_name: companyOf.get(p.company_id) ?? c.company_name,
+          linked_client: { id: c.id, name: c.company_name },
+          type: PROGRAM_TYPE[raw?.coaching_type ?? ""] ?? (p.coaching_type === "ai" ? "AI" : "Human"),
+          figures: raw ? programType(raw) : p.coaching_type,
+          start_date: p.start_date,
+          end_date: raw?.end_date ?? null,
+          users: p.usage?.enrolled ?? 0,
+        };
+      }),
+  );
+  programs.sort((a, b) => a.company_name.localeCompare(b.company_name) || b.users - a.users || a.name.localeCompare(b.name));
+  return { programs, without_users: stored.length - programs.length };
+}
+
+/** Export des programmes demandés ; un id inconnu ou sans inscrit est ignoré. */
+export async function loadProgramExport(programIds: number[]): Promise<PlatformExport> {
+  const asked = new Set(programIds);
+  const programs = (await listExportPrograms()).programs.filter((p) => asked.has(p.program_id));
+  return buildProgramExport(programs, await loadLatestSnapshots([...new Set(programs.map((p) => p.company_id))], parisToday()));
 }

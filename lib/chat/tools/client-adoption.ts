@@ -14,9 +14,11 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { db } from "@/lib/db";
 import { normalizeCompany, pickBestFuzzy } from "@/lib/fuzzy-match";
 import { SEVERITY_LABEL, bySeverity, isSnoozed, type ClientAdoption, type ClientAlertRow, type ScoreComponent, type ThemeScore } from "@/lib/clients/adoption-types";
-import type { Health } from "@/lib/clients/types";
+import { relationshipOf } from "@/lib/clients/health";
+import { accountPrograms, resolveProgramLinks, isActiveProgram, stoppedAfterOne } from "@/lib/clients/platform-programs";
+import type { ClientProgram, Health } from "@/lib/clients/types";
 import { adoptionVisible, loadAdoptionMode } from "@/lib/platform/mode";
-import { DEFAULT_PERIOD, isPeriodKey, windowLabel, type PeriodKey } from "@/lib/platform/windows";
+import { DEFAULT_PERIOD, isPeriodKey, parisToday, windowLabel, type PeriodKey } from "@/lib/platform/windows";
 import type { CoachingType, UsageCounts } from "@/lib/platform/normalize";
 import type { ToolModule } from "./types";
 import { viewer } from "./viewer";
@@ -106,8 +108,13 @@ function alertsBlock(alerts: ClientAlertRow[]) {
   }));
 }
 
-function detail(a: ClientAdoption, health: Health | null, alerts: ClientAlertRow[], period: PeriodKey, clientId: string, name: string) {
+function detail(a: ClientAdoption, health: Health | null, alerts: ClientAlertRow[], period: PeriodKey, clientId: string, name: string, clientPrograms: ClientProgram[] | null) {
   const other: CoachingType = a.primary_type === "human" ? "ai" : "human";
+  // Mêmes programmes, noms et santé que la liste /clients et l'onglet Usage.
+  const scored = new Map(
+    accountPrograms({ programs: a.programs, clientPrograms, companyName: name, relationship: health ? relationshipOf(health).score : null, today: parisToday() }).map((x) => [x.p.program_id, x]),
+  );
+  const programs = resolveProgramLinks(a.programs, clientPrograms, name);
   return {
     client: name,
     client_url: appUrl(`/clients/${clientId}?tab=usage`),
@@ -127,13 +134,19 @@ function detail(a: ClientAdoption, health: Health | null, alerts: ClientAlertRow
     open_alerts: alertsBlock(alerts),
     all_checks: a.criteria.map((c) => ({ check: c.check ?? c.label, status: c.status === "triggered" ? SEVERITY_LABEL[c.severity] : c.status === "ok" ? "fine" : "not checked", today: c.today ?? c.detail ?? null, thresholds: c.condition })),
     potential: a.potential,
-    programs: a.programs.map((p) => ({
-      name: p.name,
+    programs: programs.map((p) => ({
+      name: scored.get(p.program_id)?.name ?? p.name,
+      shown_on_screen: isActiveProgram(p),
+      program_health: scored.get(p.program_id)?.score.health ?? null,
+      program_usage_score: scored.get(p.program_id)?.score.usage ?? null,
+      not_scored_because: scored.get(p.program_id)?.score.reason ?? undefined,
+      // null en AI : pas mesuré par la plateforme.
+      stopped_after_one_session: p.usage ? stoppedAfterOne(p.coaching_type, p.usage) : null,
       type: p.coaching_type,
       launched: p.launched,
       archived: p.is_archived,
       start_date: p.start_date,
-      linked_program_on_page: p.orphan_link ? "Unmapped (program removed)" : p.client_program_name,
+      matching_program_from_conversations: p.orphan_link ? "Unmapped (program removed)" : p.client_program_name,
       enrolled: p.usage?.enrolled ?? null,
       started: p.usage?.started ?? null,
       avg_days_to_first_session: p.usage?.avg_days_to_first ?? null,
@@ -145,10 +158,10 @@ function detail(a: ClientAdoption, health: Health | null, alerts: ClientAlertRow
   };
 }
 
-type Row = { id: string; company_name: string; owner_email: string | null; am_email: string | null; cs_email: string | null; health: Health | null; adoption: ClientAdoption | null };
+type Row = { id: string; company_name: string; owner_email: string | null; am_email: string | null; cs_email: string | null; health: Health | null; adoption: ClientAdoption | null; programs?: ClientProgram[] | null };
 
 async function resolveClient(input: Record<string, unknown>): Promise<Row | null | "ambiguous"> {
-  const cols = "id, company_name, owner_email, am_email, cs_email, health, adoption";
+  const cols = "id, company_name, owner_email, am_email, cs_email, health, adoption, programs";
   if (typeof input.client_id === "string" && input.client_id) {
     const { data } = await db.from("clients").select(cols).eq("id", input.client_id).maybeSingle();
     return (data as Row | null) ?? null;
@@ -173,7 +186,7 @@ const defs: Anthropic.Tool[] = [
   {
     name: "get_client_adoption",
     description:
-      "Usage de la PLATEFORME Coachello par un client, tel que l'onglet Usage de sa fiche CoachelloHQ : inscrits, onboarding ouvert et terminé, démarrés, délai avant 1re session, arrêts après 1 session, sessions par user, crédits et rythme de consommation du contrat (projection à la fin), notes des sessions / plateforme / AI (et coachs Coachello vs coachs du client), programmes plateforme avec leurs inscrits. Rend aussi les scores : Activation, Retention et Usage (= moyenne des deux), Satisfaction, chacun avec ses mesures, sa fenêtre et sa règle, le health composé (40 % Relationship + 40 % Usage + 20 % Satisfaction), les ALERTES ouvertes (To handle = à traiter, To watch = à surveiller) avec quoi faire et leur snooze, toutes les vérifications avec leurs seuils (all_checks), et le score Potentiel (consommation en avance ou, si les crédits ne sont pas comparables, nouveaux inscrits sur 90 jours ; inscrits vs effectif ; satisfaction). " +
+      "Usage de la PLATEFORME Coachello par un client, tel que l'onglet Usage de sa fiche CoachelloHQ : inscrits, onboarding ouvert et terminé, démarrés, délai avant 1re session, arrêts après 1 session, sessions par user, crédits et rythme de consommation du contrat (projection à la fin), notes des sessions / plateforme / AI (et coachs Coachello vs coachs du client), programmes de la PLATEFORME avec leurs inscrits, leur santé (program_health = 50 % relation du compte + 50 % usage du programme) et le programme des échanges qui leur correspond (ceux des échanges, avec statut, objectif et risque, sont dans get_client, section program_scope). Rend aussi les scores : Activation, Retention et Usage (= moyenne des deux), Satisfaction, chacun avec ses mesures, sa fenêtre et sa règle, le health composé (40 % Relationship + 40 % Usage + 20 % Satisfaction), les ALERTES ouvertes (To handle = à traiter, To watch = à surveiller) avec quoi faire et leur snooze, toutes les vérifications avec leurs seuils (all_checks), et le score Potentiel (consommation en avance ou, si les crédits ne sont pas comparables, nouveaux inscrits sur 90 jours ; inscrits vs effectif ; satisfaction). " +
       "Passe 'query' (nom de société, matching flou) ou 'client_id'. 'period' choisit la fenêtre des chiffres d'usage et des notes : d30 (30 derniers jours), d90, contract (depuis le début du contrat), all (défaut, comme l'écran). ATTENTION : sur d30 / d90 / contract, les inscrits sont ceux INSCRITS dans la période (cohorte), pas une activité récente. " +
       "'portfolio: true' (admins) : tous les clients reliés à la plateforme, triés par le score de priorité de /clients (même calcul que get_portfolio_priorities), avec leurs scores et alertes. " +
       "Un client non relié à la plateforme n'a pas d'usage : ce n'est pas une absence d'usage, dis-le. " +
@@ -272,7 +285,7 @@ const handlers: ToolModule["handlers"] = {
       });
     }
     const { data: alerts } = await db.from("client_alerts").select("*").eq("client_id", row.id).is("resolved_at", null);
-    return JSON.stringify({ source: SOURCE, ...detail(row.adoption, row.health, (alerts ?? []) as ClientAlertRow[], period, row.id, row.company_name), not_covered: NOT_COVERED });
+    return JSON.stringify({ source: SOURCE, ...detail(row.adoption, row.health, (alerts ?? []) as ClientAlertRow[], period, row.id, row.company_name, row.programs ?? null), not_covered: NOT_COVERED });
   },
 };
 

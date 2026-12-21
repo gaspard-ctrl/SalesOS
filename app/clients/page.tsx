@@ -203,7 +203,7 @@ export default function ClientsPage() {
     const q = query.trim().toLowerCase();
     return all.filter(
       (c) =>
-        (!q || c.company_name.toLowerCase().includes(q) || (c.programs ?? []).some((p) => p.name.toLowerCase().includes(q))) &&
+        (!q || c.company_name.toLowerCase().includes(q) || [...(c.platform_programs ?? []), ...(c.programs ?? [])].some((p) => p.name.toLowerCase().includes(q))) &&
         matchesTier(c.tier, tierFilter) &&
         matchesPhase(c, phaseFilter) &&
         matchesPerson(c.am_email, amFilter) &&
@@ -266,7 +266,7 @@ export default function ClientsPage() {
     menuFilters.forEach((f) => f.set(""));
   };
   const isList = activeView === "list";
-  const expandable = rows.filter((c) => !awaitsMeetings(c) && (c.programs?.length ?? 0) > 0);
+  const expandable = rows.filter((c) => !awaitsMeetings(c) && (c.platform_programs?.length ?? 0) > 0);
   const anyOpen = expandable.some((c) => expanded.has(c.id));
 
   return (

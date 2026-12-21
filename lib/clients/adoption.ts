@@ -10,9 +10,11 @@
 
 import { resolveContractEnd } from "./lifecycle";
 import type { AccountPhase } from "./lifecycle";
+import { SCORE_RULES, clamp, linear } from "./usage-rules";
 import type { ClientFieldValue, ClientProgram } from "./types";
 import {
   ALERT_RULES,
+  NO_PROGRAM_LINK,
   POTENTIAL_RULES,
   USAGE_THEME_WEIGHTS,
   potentialLevel,
@@ -75,7 +77,7 @@ export type AdoptionInput = {
   // Snapshots nocturnes "all" d'il y a environ 28 jours (tendances).
   past: SnapshotRow[];
   programs: Array<RawProgram & { company_id: number; last_seen_at?: string | null }>;
-  programLinks: Array<{ program_id: number; client_program_id: string }>;
+  programLinks: Array<{ program_id: number; client_program_id: string; method?: string }>;
   clientPrograms: ClientProgram[];
   closedwonAt: string | null;
   phase: AccountPhase | null;
@@ -90,12 +92,6 @@ const RATING_WINDOWS: WindowKey[] = ["all", "d30", "d90", "d90_prev", "contract"
 const nf = new Intl.NumberFormat("en-US");
 const fmtN = (n: number) => nf.format(Math.round(n));
 const fmtP = (n: number) => `${Math.round(n)}%`;
-const clamp = (n: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, n));
-/** Note linéaire : `good` (ou mieux) = 100, `bad` (ou pire) = 0. */
-function linear(x: number, bad: number, good: number): number {
-  if (good > bad) return Math.round(clamp(((x - bad) / (good - bad)) * 100));
-  return Math.round(clamp(((bad - x) / (bad - good)) * 100));
-}
 
 // Un thème n'est noté que si ses mesures disponibles couvrent au moins 30 %
 // de son poids : une seule petite composante (ex. arrêts après 1 session, 15 %
@@ -276,8 +272,8 @@ function activationTheme(input: AdoptionInput, usage: ClientAdoption["usage"], p
         value: Math.round(rate * 10) / 10,
         value_text: `${fmtP(rate)} (${fmtN(src.u.started)} of ${fmtN(src.u.enrolled)} users)`,
         target_text: startedTarget,
-        score: Math.round(clamp((rate / 80) * 100)),
-        weight: 60,
+        score: Math.round(clamp((rate / SCORE_RULES.started.full) * 100)),
+        weight: SCORE_RULES.started.weight,
         window_text: src.window,
         fetched_at: src.fetched,
       }),
@@ -293,8 +289,8 @@ function activationTheme(input: AdoptionInput, usage: ClientAdoption["usage"], p
             value: d,
             value_text: `${Math.round(d)} days on average`,
             target_text: delayTarget,
-            score: linear(d, 45, 14),
-            weight: 20,
+            score: linear(d, SCORE_RULES.first_session.zero, SCORE_RULES.first_session.full),
+            weight: SCORE_RULES.first_session.weight,
             window_text: src.window,
             fetched_at: src.fetched,
           }),
@@ -426,10 +422,10 @@ function retentionTheme(input: AdoptionInput, usage: ClientAdoption["usage"], pt
       .map((p) => Number(p.fields.sessions_per_coachee?.value))
       .filter((n) => Number.isFinite(n) && n > 0);
     const plannedAvg = pt === "human" && planned.length ? planned.reduce((a, b) => a + b, 0) / planned.length : null;
-    const target = (plannedAvg ?? (pt === "human" ? 6 : 5)) * 0.8;
+    const target = (plannedAvg ?? SCORE_RULES.sessions.assumed[pt]) * SCORE_RULES.sessions.share;
     const targetText = plannedAvg
       ? `80% of the ${Math.round(plannedAvg * 10) / 10} planned sessions (${Math.round(target * 10) / 10}) or more = 100`
-      : `${Math.round(target * 10) / 10} sessions or more = 100 (no planned number on the programs: ${pt === "human" ? 6 : 5} sessions assumed)`;
+      : `${Math.round(target * 10) / 10} sessions or more = 100 (no planned number on the programs: ${SCORE_RULES.sessions.assumed[pt]} sessions assumed)`;
     const avg = u?.avg_sessions_per_started ?? null;
     if (!u || avg === null) {
       comps.push(component({ key: "depth", theme: "retention", label: "Sessions per started user", value: null, value_text: "No data", target_text: targetText, weight: 20, window_text: "All time", reason: "No platform usage data yet." }));
@@ -445,7 +441,7 @@ function retentionTheme(input: AdoptionInput, usage: ClientAdoption["usage"], pt
           value_text: `${avg.toFixed(1)} sessions on average (${fmtN(u.started)} users who started)`,
           target_text: targetText,
           score: Math.round(clamp((avg / target) * 100)),
-          weight: 20,
+          weight: SCORE_RULES.sessions.weight,
           window_text: "All time",
           fetched_at: all?.fetched_at ?? null,
         }),
@@ -469,8 +465,8 @@ function retentionTheme(input: AdoptionInput, usage: ClientAdoption["usage"], pt
         value: Math.round(rate * 10) / 10,
         value_text: `${fmtP(rate)} (${fmtN(u.single_session)} of ${fmtN(u.started)} who started)`,
         target_text: stopTarget,
-        score: linear(rate, 30, 5),
-        weight: 15,
+        score: linear(rate, SCORE_RULES.stopped.zero, SCORE_RULES.stopped.full),
+        weight: SCORE_RULES.stopped.weight,
         window_text: "All time",
         fetched_at: all?.fetched_at ?? null,
       }),
@@ -924,12 +920,15 @@ export function computeAdoption(input: AdoptionInput): ClientAdoption {
 
   // Programmes plateforme et leur lien vers un ClientProgram.
   const clientProgramNames = new Map(input.clientPrograms.map((p) => [p.id, p.name]));
-  const links = new Map(input.programLinks.map((l) => [l.program_id, l.client_program_id]));
+  const links = new Map(input.programLinks.map((l) => [l.program_id, l]));
   const programs: AdoptionProgram[] = input.programs
-    .map((p) => {
+    .map((p): AdoptionProgram => {
       const t = programType(p);
       const rows = latest.filter((x) => x.source === "kpi" && x.program_id === p.program_id && x.window_key === "all");
-      const linked = links.get(p.program_id) ?? null;
+      const link = links.get(p.program_id);
+      // NO_PROGRAM_LINK : délié à la main, le rapprochement par nom n'y revient pas.
+      const none = link?.client_program_id === NO_PROGRAM_LINK;
+      const linked = link && !none ? link.client_program_id : null;
       return {
         program_id: p.program_id,
         company_id: p.company_id,
@@ -941,6 +940,7 @@ export function computeAdoption(input: AdoptionInput): ClientAdoption {
         client_program_id: linked,
         client_program_name: linked ? clientProgramNames.get(linked) ?? null : null,
         orphan_link: !!linked && !clientProgramNames.has(linked),
+        link_method: none ? "none" : !linked ? null : link?.method === "auto" ? "auto" : "manual",
         usage: rows.length ? usageOf(rows) : null,
         fetched_at: newest(rows),
       };
