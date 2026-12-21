@@ -79,10 +79,9 @@ export function renderDealPost(v: DealPostView): string {
   lines.push(`*Meeting date:* ${formatR1Date(d.r1Date) ?? (isR1ScheduledStage(d.stage) ? ":warning: not set" : "not set")}`);
   lines.push(`*Owner:* ${v.ownerName ?? (d.ownerId ? "unknown owner" : ":warning: not set")}`);
   if (v.bookedByName && v.bookedByName !== v.creatorName) lines.push(`*Booked by:* ${v.bookedByName}`);
-  lines.push(`*Source:* ${d.origin ? dealOriginLabel(d.origin) : ":warning: not set"}`);
-  if (d.origin === OUTBOUND_ORIGIN) {
-    lines.push(`*Outbound channel:* ${d.outboundChannel ? OUTBOUND_CHANNEL_LABELS[d.outboundChannel] ?? d.outboundChannel : ":warning: not set"}`);
-  }
+  // Canal entre parenthèses, sur la ligne Source : "Outbound (Cold call)".
+  const channel = d.origin === OUTBOUND_ORIGIN ? ` (${d.outboundChannel ? OUTBOUND_CHANNEL_LABELS[d.outboundChannel] ?? d.outboundChannel : ":warning: channel not set"})` : "";
+  lines.push(`*Source:* ${d.origin ? `${dealOriginLabel(d.origin)}${channel}` : ":warning: not set"}`);
   lines.push(`*Sale type:* ${d.saleType ? SALE_TYPE_LABELS[d.saleType] ?? d.saleType : ":warning: not set"}`);
   if (v.missing.length) {
     const ask = v.creatorSlackId ? `<@${v.creatorSlackId}> please complete the card.` : "Please complete the card.";
