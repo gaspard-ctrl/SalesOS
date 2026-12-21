@@ -145,6 +145,7 @@ export async function loadClientContext(
   const indexed = indexedRes.meetings.filter((m) => !excluded.has(m.recording_id));
   const sourceErrors: NonNullable<ClientEnrichmentContext["sourceErrors"]> = {};
   if (!deal) sourceErrors.hubspot = "HubSpot deal could not be read";
+  else if (deal.engagement_errors?.length) sourceErrors.hubspot = `HubSpot ${deal.engagement_errors.join(", ")} could not be read`;
   if (indexedRes.error) sourceErrors.claap = "Analyzed Claap meetings could not be loaded";
 
   // Deux modes pour les meetings non indexés dans sales_coach_analyses :

@@ -6,7 +6,7 @@ import { COLORS } from "@/app/clients/_components/theme";
 import type { Health, HealthDriver, HealthSnapshot } from "@/lib/clients/types";
 import { EditableText } from "./editable";
 import { patchContent } from "./content-client";
-import { Eyebrow, HEALTH_STYLE, Tag, fmtDay } from "./ui";
+import { Eyebrow, HEALTH_STYLE, Tag, daysAgo, fmtDay } from "./ui";
 import { HealthBreakdownModal, sourceHref } from "./health-breakdown-modal";
 
 // Carte "Client health" en tête de Key insights, teintée de la couleur du
@@ -35,7 +35,8 @@ function PhaseTag({ health }: { health: Health }) {
   const p = health.phase;
   if (!p) return null;
   if (p.key === "renewal") {
-    const d = p.days_to_contract_end;
+    // Jours restants comptés au calcul : ramenés à aujourd'hui, comme Billing.
+    const d = p.days_to_contract_end !== null ? p.days_to_contract_end - Math.max(0, daysAgo(health.computed_at) ?? 0) : null;
     return (
       <Tag
         tone="warn"
@@ -45,7 +46,7 @@ function PhaseTag({ health }: { health: Health }) {
             : "The contract ends within 120 days"
         }
       >
-        {d !== null ? `Renewal in ${d}d` : "Renewal"}
+        {d === null ? "Renewal" : d >= 0 ? `Renewal in ${d}d` : "Contract ended"}
       </Tag>
     );
   }
@@ -204,6 +205,9 @@ export function HealthHero({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Eyebrow>Client health</Eyebrow>
             <PhaseTag health={health} />
+            <span title="Date of the last computation. Exchanges after it are read at the next refresh." style={{ fontSize: 11.5, color: COLORS.ink3 }}>
+              as of {fmtDay(health.computed_at)}
+            </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 16, marginTop: 12, flexWrap: "wrap" }}>
             <button

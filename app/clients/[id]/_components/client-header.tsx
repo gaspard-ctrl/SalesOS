@@ -115,6 +115,7 @@ export function ClientHeader({
   const health = client.health;
   const hs = health ? HEALTH_STYLE[health.label] : null;
   const lastUpdate = client.last_refreshed_at ?? client.last_enriched_at;
+  const refreshFailed = !!client.last_refresh_report?.error;
   const handedOver = !!client.am_cs_notified_at;
   // Facturé lifetime (sheet revenue, source de vérité) plutôt que le montant du
   // deal, figé à la signature. Société absente du sheet : "unknown", pas 0.
@@ -265,10 +266,11 @@ export function ClientHeader({
                   type="button"
                   className="ch-name-btn"
                   onClick={actions.onOpenReport}
-                  title="See what the last refresh read and changed"
-                  style={{ fontSize: 12, color: COLORS.ink3, whiteSpace: "nowrap" }}
+                  title={refreshFailed ? "The last refresh failed. Click for details." : "See what the last refresh read and changed"}
+                  style={{ fontSize: 12, fontWeight: refreshFailed ? 600 : undefined, color: refreshFailed ? COLORS.warn : COLORS.ink3, whiteSpace: "nowrap" }}
                 >
-                  {lastUpdate ? `Updated ${relativeDays(lastUpdate)}` : "Last refresh"}
+                  {refreshFailed ? "Refresh failed · " : ""}
+                  {lastUpdate ? `${refreshFailed ? "updated" : "Updated"} ${relativeDays(lastUpdate)}` : "Last refresh"}
                 </button>
               ) : (
                 <span style={{ fontSize: 12, color: COLORS.ink3, whiteSpace: "nowrap" }}>

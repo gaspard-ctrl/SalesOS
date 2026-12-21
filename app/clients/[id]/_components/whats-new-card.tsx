@@ -16,7 +16,7 @@ import {
 } from "@/lib/clients/types";
 import { useToast } from "@/components/ui/toast";
 import { SourceLabel } from "./next-actions-card";
-import { Card, CardHeader, Eyebrow, Tag, fmtDay } from "./ui";
+import { Card, CardHeader, Eyebrow, Tag, fmtDay, readableError } from "./ui";
 
 // Knowledge > Recent activity : ce qui a changé récemment (faits clés tirés
 // par l'IA, meetings Claap ajoutés tout seuls), avec la source. Activité
@@ -369,6 +369,19 @@ export function RefreshReportModal({
           </div>
         ) : (
           <>
+            {!!report.ai_errors?.length && (
+              <div style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, color: COLORS.warn, marginTop: 14 }}>
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <b>Partly updated.</b> These parts keep their previous version:
+                  {report.ai_errors.map((x) => (
+                    <div key={x.part}>
+                      {x.part}: {readableError(x.error)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 14 }}>
               {report.sources ? (
                 <>

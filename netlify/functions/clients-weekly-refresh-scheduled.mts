@@ -1,8 +1,11 @@
 import type { Config } from "@netlify/functions";
 
 /**
- * Cron hebdo des clients (lundi, 04:00 UTC) : l'équipe démarre la semaine avec
- * des fiches à jour (Claap, HubSpot, Slack, news, Next actions).
+ * Cron des clients, 04:00 UTC. Le lundi : toutes les fiches, l'équipe démarre la
+ * semaine avec des données à jour (Claap, HubSpot, Slack, news, Next actions).
+ * Les autres jours : seulement les fiches dont le dernier refresh a échoué, en
+ * tout ou partie (crédit IA épuisé le 2026-12-21 : 22 fiches seraient restées
+ * figées jusqu'au lundi suivant). Aucune en échec = rien n'est lancé.
  *
  * Déclencheur léger : il POST vers la Background Function qui fait la synchro
  * billing puis lance un refresh par client. Un scheduled function classique ne
@@ -16,17 +19,18 @@ export default async () => {
     return;
   }
 
+  const mode = new Date().getUTCDay() === 1 ? "all" : "failed";
   try {
     const res = await fetch(`${siteUrl}/.netlify/functions/clients-weekly-refresh-background`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-secret": internalSecret },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ mode }),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok && res.status !== 202) {
       console.error(`[clients-weekly-refresh] trigger HTTP ${res.status}`);
     } else {
-      console.log("[clients-weekly-refresh] background triggered");
+      console.log(`[clients-weekly-refresh] background triggered (${mode})`);
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -37,5 +41,5 @@ export default async () => {
 };
 
 export const config: Config = {
-  schedule: "0 4 * * 1", // chaque lundi, 04:00 UTC
+  schedule: "0 4 * * *", // chaque jour, 04:00 UTC (complet le lundi)
 };

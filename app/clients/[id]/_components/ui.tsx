@@ -1,5 +1,6 @@
 "use client";
 
+import { friendlyErrorMessage } from "@/lib/credit-error";
 import * as React from "react";
 import { ChevronDown } from "lucide-react";
 import { COLORS, RADIUS, SHADOWS } from "@/app/clients/_components/theme";
@@ -291,6 +292,14 @@ export function daysAgo(iso: string | null | undefined): number | null {
   const t = new Date(iso).getTime();
   if (!Number.isFinite(t)) return null;
   return Math.floor((Date.now() - t) / 86_400_000);
+}
+
+// Raison d'un échec d'IA ou de source, lisible par un CSM : "Insufficient
+// credit..." tel quel, le message seul quand l'erreur est un JSON d'API.
+export function readableError(raw: string): string {
+  const text = friendlyErrorMessage(raw);
+  const inner = text.match(/"message"\s*:\s*"([^"]+)"/)?.[1];
+  return (inner ?? text).replace(/^\d{3}\s+/, "").replace(/\.\s*$/, "").slice(0, 160);
 }
 
 export function relativeDays(iso: string | null | undefined): string {

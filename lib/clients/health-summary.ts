@@ -3,80 +3,201 @@ import { logUsage } from "../log-usage";
 import { getModelPreference } from "../models/get-model-preference";
 import { NO_EM_DASH_RULE, stripEmDashes } from "@/lib/no-em-dash";
 import type { ClientEnrichmentContext } from "./context";
-import { meetingLink } from "./health";
+import {
+  describeExchange,
+  exchangeFacts,
+  findUnsupportedClaim,
+  listClientExchanges,
+  mentionedDays,
+  renderExchanges,
+  type ClientExchange,
+  type ExchangeFacts,
+} from "./exchanges";
+import { driverWithoutDays, meetingLink } from "./health";
 import type { Health, HealthTone } from "./types";
 import { anthropicClient } from "@/lib/anthropic-client";
-import { noExtendedThinking, withForcedTool } from "../models/compat";
+import { withForcedTool } from "../models/compat";
 
-// Phrase d'explication du health score, ancrée surtout sur les derniers
-// échanges. Le scoring (health.ts) ne regarde que la récence/volume des
-// signaux ; ici on lit le CONTENU des meetings récents pour dire pourquoi le
-// compte est vert/orange/rouge en une phrase. Best-effort : si ça échoue,
-// l'enrichissement réussit quand même, on renvoie null.
+// Textes IA de la carte Client health :
+//  - la phrase qui explique le score (generateHealthSummary), écrite APRÈS le
+//    calcul, à partir de ce qui s'est vraiment dit : les derniers échanges
+//    (emails sans historique cité, calls, meetings avec recap ou transcript,
+//    exchanges.ts) et les faits calculés (dates, meetings, fin de contrat) ;
+//  - le juge de ton (judgeRecentTone), qui lui ENTRE dans le score.
 //
-// Haiku suffit (input court, sortie d'une phrase).
+// La phrase est lue par les CSM comme un fait : elle est contrôlée en code
+// (durée, nombre ou date absents de la matière, silence annoncé alors que le
+// client vient d'écrire). Rejetée deux fois, ou IA indisponible, elle est
+// remplacée par une phrase écrite par le code (factualSummary) : jamais vide,
+// jamais fausse.
 //
-// Ce fichier porte aussi le juge de ton (judgeRecentTone), qui lui ENTRE dans
-// le score : il tourne avant computeHealth, le résumé après.
+// Sonnet pour la phrase (Haiku confondait la date d'un email et celle des faits
+// qu'il raconte ; environ 1 centime par fiche), Haiku pour classer le ton.
 
-const HEALTH_SUMMARY_MODEL = "claude-haiku-4-5-20251001";
+const HEALTH_SUMMARY_MODEL = "claude-sonnet-5-5";
+const TONE_MODEL = "claude-haiku-4-5-20251001";
+const SUMMARY_EXCHANGES = 10;
+const SUMMARY_MAX_WORDS = 60;
+const DAY = 24 * 60 * 60 * 1000;
+
+const SUMMARY_TOOL = {
+  name: "health_sentence",
+  description: "Rend la phrase affichée sur la fiche client.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      sentence: { type: "string", description: "La phrase seule, telle qu'elle sera affichée au CSM : ni préambule, ni remarque sur la langue ou la consigne." },
+    },
+    required: ["sentence"],
+  },
+};
+
+export type HealthSummaryResult = {
+  text: string;
+  source: "ai" | "facts";
+  // Raison du repli sur les faits quand l'IA n'a pas répondu (null = texte IA,
+  // ou texte IA rejeté par le contrôle : rien à signaler à l'utilisateur).
+  error: string | null;
+};
+
+function fmtFactDay(day: string): string {
+  return new Date(`${day}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** Phrase écrite par le code, à partir des seuls faits datés. */
+export function factualSummary(facts: ExchangeFacts, health: Health, contractEnd: string | null): string {
+  const parts: string[] = [];
+  const gaps = health.data_gaps ?? [];
+  if (facts.last) {
+    const how =
+      facts.last.kind === "email_in" ? `email from ${facts.last.who ?? "the client"}`
+      : facts.last.kind === "email_out" ? "email from our team"
+      : facts.last.kind === "email_third" ? `email from ${facts.last.who ?? "a partner"}`
+      : facts.last.kind;
+    parts.push(`Last exchange on ${fmtFactDay(facts.last.day)} (${how})`);
+  } else {
+    parts.push(gaps.length > 0 ? "No exchange found in the sources that could be read" : "No dated exchange with the client");
+  }
+  if (facts.lastMeeting && facts.lastMeeting !== facts.last) parts.push(`last meeting on ${fmtFactDay(facts.lastMeeting.day)}`);
+  else if (!facts.lastMeeting) parts.push("no meeting found");
+  if (contractEnd) parts.push(`contract ends on ${fmtFactDay(contractEnd)}`);
+  return `${parts.join(", ")}.`;
+}
+
+// Ce que les contrôles génériques ne voient pas : une phrase qui contredit les
+// faits, ou qui commente nos outils au lieu du compte.
+function contradiction(text: string, facts: ExchangeFacts, exchanges: ClientExchange[], now: number): string | null {
+  if (/recap|transcript|compte[- ]rendu|(?:non |un)?document[ée]/i.test(text)) {
+    return "it comments on missing recaps or documentation, which says nothing about the client";
+  }
+  const recent = (x: { t: number } | null) => !!x && now - x.t <= 30 * DAY;
+  if (recent(facts.last) && /silen(?:ce|t|cieux)|sans (?:aucun )?(?:échange|contact|nouvelle)|(?:aucun|plus d')\s?(?:échange|contact)|no (?:recent |further )?(?:contact|exchange)|gone quiet/i.test(text)) {
+    return `it announces a silence, but the last exchange is dated ${facts.last?.day}`;
+  }
+  if (recent(facts.lastFromClient) && /sans réponse|aucune réponse|ne répond (?:pas|plus)|no (?:reply|response)|unresponsive|unanswered/i.test(text)) {
+    return `it says the client does not reply, but the client wrote on ${facts.lastFromClient?.day}`;
+  }
+  if (recent(facts.lastMeeting) && /aucun (?:meeting|rendez-vous|point)|no (?:recent )?meeting/i.test(text)) {
+    return `it says there is no meeting, but the last one is dated ${facts.lastMeeting?.day}`;
+  }
+  // Une date où seul un email de notre équipe est parti ne peut pas dater un
+  // signal du client ("intérêt maintenu le 21 décembre" pour notre relance).
+  const ours = /\b(?:notre|nos|nous|our|we|coachello|relanc\w*|outreach|follow[- ]?up|message envoyé|email envoyé|sent)\b/i;
+  for (const d of mentionedDays(text)) {
+    const that = exchanges.filter((x) => x.day.slice(5) === d);
+    if (that.length > 0 && that.every((x) => x.kind === "email_out") && !ours.test(text)) {
+      return `on ${that[0].day} only our own team wrote, it is not a signal from the client`;
+    }
+  }
+  if (text.split(/\s+/).length > SUMMARY_MAX_WORDS) return "it is too long";
+  return null;
+}
 
 export async function generateHealthSummary(
   ctx: ClientEnrichmentContext,
   health: Health,
-  userId: string | null = null,
-): Promise<string | null> {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
+  opts: { userId?: string | null; contractEnd?: string | null } = {},
+): Promise<HealthSummaryResult> {
+  const now = Date.now();
+  const userId = opts.userId ?? null;
+  const contractEnd = opts.contractEnd?.slice(0, 10) ?? null;
+  const exchanges = listClientExchanges(ctx, now);
+  const facts = exchangeFacts(exchanges, now);
+  const fallback = (error: string | null): HealthSummaryResult => ({ text: factualSummary(facts, health, contractEnd), source: "facts", error });
 
-  const model = await getModelPreference("clients", HEALTH_SUMMARY_MODEL);
-
-  const recentMeetings = [...(ctx.meetings ?? [])]
-    .filter((m) => m.meeting_started_at)
-    .sort(
-      (a, b) =>
-        new Date(b.meeting_started_at as string).getTime() -
-        new Date(a.meeting_started_at as string).getTime(),
-    )
-    .slice(0, 3)
-    .map((m) => {
-      const date = m.meeting_started_at?.slice(0, 10) ?? "?";
-      const recap = m.meeting_recap_summary?.slice(0, 600) ?? "(pas de recap)";
-      return `- ${date} - ${m.meeting_title ?? "Meeting"} : ${recap}`;
-    })
-    .join("\n");
+  // Aucun échange lisible : rien à raconter, les faits suffisent.
+  if (exchanges.length === 0) return fallback(null);
+  if (!process.env.ANTHROPIC_API_KEY) return fallback("ANTHROPIC_API_KEY missing");
 
   const labelFr =
     health.label === "green" ? "vert (sain)" : health.label === "yellow" ? "orange (à surveiller)" : "rouge (à risque)";
+  const drivers = (health.breakdown ?? health.drivers_detail ?? []).filter((d) => (d.points ?? 0) !== 0);
+  const list = (impact: "positive" | "negative") =>
+    drivers.filter((d) => d.impact === impact).map((d) => driverWithoutDays(d.label)).join(" ; ") || "(rien)";
 
-  const prompt = `Tu analyses la santé d'un compte client Coachello (CS post-signature).
+  const material = `FAITS CALCULÉS (ils font foi)
+- Aujourd'hui : ${new Date(now).toISOString().slice(0, 10)}
+- Score : ${health.score}/100, ${labelFr}
+- Tire le score vers le haut : ${list("positive")}
+- Tire le score vers le bas : ${list("negative")}
+- Dernier échange : ${facts.last ? describeExchange(facts.last) : "aucun"}
+- Dernier email du client : ${facts.lastFromClient ? describeExchange(facts.lastFromClient) : "aucun"}
+- Dernier meeting : ${facts.lastMeeting ? describeExchange(facts.lastMeeting) : "aucun"}
+- Fin de contrat : ${contractEnd ?? "inconnue"}${health.data_gaps?.length ? `\n- Sources illisibles aujourd'hui (ne conclus rien de leur absence) : ${health.data_gaps.join(" ; ")}` : ""}
 
-Score : ${health.score}/100 - ${labelFr}.
-Facteurs calculés : ${health.drivers?.join(" ; ") || "(aucun)"}.
+DERNIERS ÉCHANGES AVEC LE CLIENT (du plus récent au plus ancien)
+${renderExchanges(exchanges, SUMMARY_EXCHANGES)}`;
 
-Derniers échanges (meetings récents) :
-${recentMeetings || "(aucun meeting récent analysé)"}
+  const prompt = `Tu écris la phrase qui explique le health score d'un compte client de Coachello (coaching en entreprise, contrat déjà signé). Un CSM la lit en ouvrant la fiche et s'appuie dessus pour agir : une phrase fausse est pire que pas de phrase.
 
-Écris UNE seule phrase courte (max 35 mots), dans la langue dominante des derniers échanges (anglais par défaut si mixte ou incertain), qui explique pourquoi le compte est à ce niveau, en t'appuyant SURTOUT sur les derniers échanges (ton, sujets, signaux concrets). Pas de préambule, pas de guillemets, juste la phrase.
+${material}
+
+Écris UNE seule phrase (35 mots maximum), dans la langue des derniers échanges avec le client (anglais si elle est mixte ou incertaine). Elle dit où en est la relation, à partir de ce qui s'est réellement dit dans les échanges les plus récents, et ce qui explique le niveau du score.
+
+Règles :
+- N'écris que ce qui figure ci-dessus. Aucune déduction sur ce que tu ne vois pas.
+- Jamais de durée ni de temps écoulé ("depuis six mois", "68 jours") : cite la date de l'échange ("depuis le 9 septembre").
+- Un email de notre équipe ne dit rien de l'état d'esprit du client : intérêt, satisfaction, accord ou engagement ne se tirent que d'un email du client ou d'un meeting, à sa date.
+- La date d'un email n'est pas celle des faits qu'il raconte : un bilan envoyé le 14 décembre ne veut pas dire "depuis le 14 décembre".
+- Un chiffre vient d'un échange, et du plus récent s'il a changé d'un échange à l'autre.
+- Ne commente jamais nos outils (recaps, notes, documentation, contenu non disponible) : ils ne disent rien du client.
+- Ne répète pas le score ni sa couleur : ils sont affichés juste au-dessus de la phrase.
+- Dates en toutes lettres ("9 septembre", "9 Sep"), jamais au format 2026-09-09.
+- Pas de préambule, pas de guillemets, juste la phrase.
 
 ${NO_EM_DASH_RULE}`;
 
-  const client = anthropicClient({ timeout: 120_000 });
-  const msg = await withAnthropicRetry(
-    () =>
-      client.messages.create({
-        model,
-        max_tokens: 200,
-        messages: [{ role: "user", content: prompt }],
-        ...noExtendedThinking(model),
-      }),
-    { label: "clients/health-summary" },
-  );
-
-  logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_health_summary");
-
-  const block = msg.content.find((b) => b.type === "text");
-  const text = block && "text" in block ? block.text.trim() : "";
-  return text ? stripEmDashes(text) : null;
+  try {
+    const model = await getModelPreference("clients", HEALTH_SUMMARY_MODEL);
+    const client = anthropicClient({ timeout: 120_000 });
+    let rejected = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const msg = await withAnthropicRetry(
+        () =>
+          client.messages.create(withForcedTool({
+            model,
+            max_tokens: 400,
+            messages: [{ role: "user", content: prompt + rejected }],
+            tools: [SUMMARY_TOOL],
+          }, SUMMARY_TOOL.name)),
+        { label: "clients/health-summary" },
+      );
+      logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_health_summary");
+      const block = msg.content.find((b) => b.type === "tool_use");
+      const raw = block && "input" in block ? (block.input as { sentence?: unknown }).sentence : null;
+      const text = typeof raw === "string" ? stripEmDashes(raw.trim()) : "";
+      if (!text) break;
+      const problem = contradiction(text, facts, exchanges, now) ?? findUnsupportedClaim(text, material);
+      if (!problem) return { text, source: "ai", error: null };
+      console.warn(`[clients/health-summary] rejected (attempt ${attempt}): ${problem} | ${text}`);
+      rejected = `\n\nTa phrase précédente a été refusée : "${text}"\nRaison : ${problem}. Réécris-la en suivant toutes les règles.`;
+    }
+    return fallback(null);
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.warn("[clients/health-summary] failed:", error);
+    return fallback(error);
+  }
 }
 
 // ── Ton des derniers meetings (signal 5 du health) ─────────────────────────
@@ -126,7 +247,7 @@ export async function judgeRecentTone(
   if (recent.length === 0) return null;
   if (!process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY missing");
 
-  const model = await getModelPreference("clients", HEALTH_SUMMARY_MODEL);
+  const model = await getModelPreference("clients", TONE_MODEL);
   const block = recent
     .map((m) => {
       const date = m.meeting_started_at?.slice(0, 10) ?? "?";

@@ -3,6 +3,7 @@ import { logUsage } from "./log-usage";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { isCustomerSuccessPipeline } from "./deals/stages";
 import { isSalesOsNote } from "./hubspot/salesos-notes";
+import { isCoachelloEmail } from "./internal-email";
 
 export type HubspotObjectType = "contacts" | "deals" | "companies" | "leads";
 
@@ -292,6 +293,9 @@ export type DealEngagementSnapshot = {
   // Expéditeur d'un email (minuscule). Sert au health : un email entrant = un
   // interlocuteur client actif.
   from_email?: string | null;
+  // Issue d'un meeting HubSpot (hs_meeting_outcome) : un meeting annulé ou un
+  // no-show n'est pas un échange avec le client.
+  outcome?: string | null;
 };
 
 export type DealCompanySnapshot = {
@@ -334,6 +338,9 @@ export type DealSnapshot = {
   // Deals dont l'activité a été lue en plus de celui-ci (option
   // includeLinkedDeals). Absent des snapshots persistés avant cette option.
   linked_deals?: LinkedDealSnapshot[];
+  // Types d'activité que HubSpot n'a pas pu rendre ("emails", "calls"...) :
+  // la liste `engagements` est alors incomplète, ce n'est pas un silence.
+  engagement_errors?: string[];
 };
 
 const DEAL_PROPS = [
@@ -528,6 +535,9 @@ export async function fetchDealContext(
   }
 
   const engagements: DealEngagementSnapshot[] = [];
+  // Recherches refusées par HubSpot (limite de débit, 5xx) : remontées au
+  // caller, sinon une lecture ratée passe pour une absence d'échange.
+  const engagementErrors = new Set<string>();
   const engIds = engagementAssoc.status === "fulfilled"
     ? (engagementAssoc.value.results ?? []).map((r) => r.id)
     : [];
@@ -575,6 +585,12 @@ export async function fetchDealContext(
         500,
       ),
     ]);
+    for (const [label, res] of [["meetings", meetingsRes], ["calls", callsRes], ["notes", notesRes], ["emails", emailsRes]] as const) {
+      if (res.status === "rejected") {
+        engagementErrors.add(label);
+        console.warn(`[hubspot] ${label} search failed (${filterProp} ${filterValue}):`, res.reason instanceof Error ? res.reason.message : res.reason);
+      }
+    }
     return {
       meetings: meetingsRes.status === "fulfilled" ? meetingsRes.value.results ?? [] : [],
       calls: callsRes.status === "fulfilled" ? callsRes.value.results ?? [] : [],
@@ -587,7 +603,13 @@ export async function fetchDealContext(
   const mapRow = (type: DealEngagementSnapshot["type"], row: SearchResultRow): DealEngagementSnapshot => {
     const props = row.properties ?? {};
     if (type === "meeting") {
-      return { type, date: props.hs_timestamp ?? null, title: props.hs_meeting_title ?? null, body: stripHtml(props.hs_meeting_body ?? "").slice(0, 1500) };
+      return {
+        type,
+        date: props.hs_timestamp ?? null,
+        title: props.hs_meeting_title ?? null,
+        body: stripHtml(props.hs_meeting_body ?? "").slice(0, 1500),
+        outcome: props.hs_meeting_outcome || null,
+      };
     }
     if (type === "call") {
       return { type, date: props.hs_timestamp ?? null, title: props.hs_call_title ?? null, body: stripHtml(props.hs_call_body ?? "").slice(0, 1500) };
@@ -599,13 +621,17 @@ export async function fetchDealContext(
     // strip le HTML. Beaucoup d'emails commerciaux ont les deux mais le texte
     // est plus propre.
     const bodyRaw = props.hs_email_text || stripHtml(props.hs_email_html ?? "");
+    // Un email envoyé par l'équipe est sortant, même quand HubSpot le classe
+    // INCOMING_EMAIL (ajouté via l'adresse BCC, ou reçu dans une autre boîte
+    // connectée) : sinon notre propre relance passe pour une réponse du client.
+    const fromEmail = props.hs_email_from_email?.trim().toLowerCase() || null;
     return {
       type,
       date: props.hs_timestamp ?? null,
       title: props.hs_email_subject ?? null,
       body: bodyRaw.slice(0, 2500),
-      direction: props.hs_email_direction === "INCOMING_EMAIL" ? "in" : "out",
-      from_email: props.hs_email_from_email?.trim().toLowerCase() || null,
+      direction: props.hs_email_direction === "INCOMING_EMAIL" && !isCoachelloEmail(fromEmail) ? "in" : "out",
+      from_email: fromEmail,
     };
   };
 
@@ -634,6 +660,7 @@ export async function fetchDealContext(
   };
 
   const withEngagements = opts?.withEngagements !== false;
+  if (withEngagements && engagementAssoc.status === "rejected") engagementErrors.add("deal activity");
 
   // Activités niveau deal (comportement historique).
   if (withEngagements && engIds.length > 0) {
@@ -709,6 +736,7 @@ export async function fetchDealContext(
     engagements,
     company,
     linked_deals: linkedDeals,
+    engagement_errors: engagementErrors.size > 0 ? [...engagementErrors] : undefined,
   };
 }
 

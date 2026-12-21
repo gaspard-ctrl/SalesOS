@@ -10,6 +10,7 @@ import { getClientTodo, getHubspotCleanerState } from "@/lib/clients/todo";
 import { useUserMe } from "@/lib/hooks/use-user-me";
 import { useToast } from "@/components/ui/toast";
 import type { ClientMeeting } from "./_components/timeline-panel";
+import { fmtDay, readableError } from "./_components/ui";
 import { ClientHeader } from "./_components/client-header";
 import { KeyInsightsTab, type ClientTabKey } from "./_components/tabs/key-insights-tab";
 import { KnowledgeTab } from "./_components/tabs/knowledge-tab";
@@ -42,7 +43,17 @@ async function fetcher<T>(url: string): Promise<T> {
 
 type Resp = { client: ClientRow; meetings: ClientMeeting[] };
 
-function StatusBanner({ client, onConfirmMeetings }: { client: ClientRow; onConfirmMeetings: () => void }) {
+function StatusBanner({
+  client,
+  refreshing,
+  onConfirmMeetings,
+  onRefresh,
+}: {
+  client: ClientRow;
+  refreshing: boolean;
+  onConfirmMeetings: () => void;
+  onRefresh: () => void;
+}) {
   const base: React.CSSProperties = { padding: "10px 32px", fontSize: 12.5, display: "flex", alignItems: "center", gap: 10, borderBottom: `1px solid ${COLORS.line}` };
   if (client.enrichment_status === "awaiting_meetings") {
     return (
@@ -79,6 +90,34 @@ function StatusBanner({ client, onConfirmMeetings }: { client: ClientRow; onConf
           Enrichment error.
           {client.enrichment_error && <div style={{ marginTop: 4, fontSize: 11.5, opacity: 0.85 }}>{client.enrichment_error}</div>}
         </div>
+      </div>
+    );
+  }
+  // Dernier refresh en échec : la fiche reste lisible mais ses données sont plus
+  // anciennes qu'elles n'en ont l'air. Dit en clair, avec la date réelle.
+  const report = client.last_refresh_report;
+  const aiErrors = report?.ai_errors ?? [];
+  if (!refreshing && report && (report.error || aiErrors.length > 0)) {
+    const dataDate = client.last_refreshed_at ?? client.last_enriched_at;
+    const reason = report.error ?? aiErrors[0].error;
+    return (
+      <div role="status" style={{ ...base, background: COLORS.warnBg, color: COLORS.warn }}>
+        <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+        <span style={{ flex: 1 }}>
+          {report.error ? (
+            <>
+              <b>The refresh of {fmtDay(report.refreshed_at)} failed.</b> This page shows the data of {fmtDay(dataDate)}: anything that happened since is missing.
+            </>
+          ) : (
+            <>
+              <b>Partly updated on {fmtDay(report.refreshed_at)}.</b> The health score is up to date. Previous version kept for: {aiErrors.map((x) => x.part.toLowerCase()).join(", ")}.
+            </>
+          )}{" "}
+          Reason: {readableError(reason)}. Retried automatically every morning.
+        </span>
+        <button type="button" className="ch-btn ch-btn-sm" onClick={onRefresh}>
+          Refresh now
+        </button>
       </div>
     );
   }
@@ -197,6 +236,7 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
       setRefreshing(false);
       if (timedOut) toast("The refresh is taking longer than usual. The page updates once it is done.", "info");
       else if (data.client.last_refresh_report?.error) toast("The refresh failed. Open the refresh details under the Refresh button.", "error");
+      else if (data.client.last_refresh_report?.ai_errors?.length) toast("Partly refreshed: the AI could not update everything.", "info");
       else toast("Account refreshed", "success");
     }
   }, [data, refreshing, toast]);
@@ -352,7 +392,7 @@ export default function ClientDetailPage({ params }: { params: Promise<{ id: str
         )}
       </div>
 
-      <StatusBanner client={client} onConfirmMeetings={() => setConfirmOpen(true)} />
+      <StatusBanner client={client} refreshing={refreshing} onConfirmMeetings={() => setConfirmOpen(true)} onRefresh={() => void triggerRefresh()} />
       {enriched && todo.handoverPending && <HandoverBanner onOpen={() => setAssigneesMode("handover")} />}
       {refreshing && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 32px", background: COLORS.sand, borderBottom: `1px solid ${COLORS.line}`, color: COLORS.ink1, fontSize: 12, fontWeight: 500, flexShrink: 0 }}>

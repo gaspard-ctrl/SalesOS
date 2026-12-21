@@ -1,5 +1,6 @@
 import type { ClientEnrichmentContext, ClaapMeetingForClient } from "./context";
 import type { DealEngagementSnapshot } from "../hubspot";
+import { isCoachelloEmail } from "../internal-email";
 import { computeAccountPhase, type AccountPhase } from "./lifecycle";
 import type {
   Health,
@@ -43,7 +44,6 @@ import type {
 
 const DAY = 24 * 60 * 60 * 1000;
 const BASELINE = 50;
-const OWN_DOMAINS = new Set(["coachello.io"]);
 const NOREPLY = /no-?reply|notifications?@|mailer-daemon|postmaster/i;
 
 // Silence toléré selon la phase : un compte en onboarding ou en renouvellement
@@ -79,6 +79,12 @@ export type HealthInputs = {
   toneError?: string | null;
 };
 
+// Meeting HubSpot qui n'a pas eu lieu : ni un contact, ni une activité.
+const NOT_HELD = new Set(["CANCELED", "CANCELLED", "NO_SHOW", "RESCHEDULED"]);
+export function meetingNotHeld(e: DealEngagementSnapshot): boolean {
+  return e.type === "meeting" && !!e.outcome && NOT_HELD.has(e.outcome.toUpperCase());
+}
+
 function ts(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const t = new Date(iso).getTime();
@@ -89,6 +95,19 @@ function short(text: string | null | undefined, max = 60): string | null {
   const t = text?.replace(/\s+/g, " ").trim();
   if (!t) return null;
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+// "Long silence (68 days)" -> "Long silence" : le nombre de jours est juste au
+// calcul et faux le lendemain. Les textes IA (résumé, Next actions) reçoivent le
+// libellé sans lui et citent des dates.
+export function driverWithoutDays(label: string): string {
+  return label
+    .replace(/\s*\([^)]*\d+\s*(?:d|days?)\b[^)]*\)/gi, "")
+    .replace(/\s*\b\d+d ago\b/gi, "")
+    .replace(/^\d+ days without contact/i, "No recent contact")
+    .replace(/^No (.+?) in \d+ days/i, "No recent $1")
+    .replace(/^((?:Only )?\d+) (.+?) in \d+ days/i, "$1 recent $2")
+    .trim();
 }
 
 function signed(n: number): string {
@@ -131,7 +150,7 @@ function extractSignals(ctx: ClientEnrichmentContext, now: number) {
       .filter((r): r is { x: T; t: number } => r.t !== null && r.t <= now)
       .sort((a, b) => b.t - a.t);
 
-  const engagements = past(ctx.deal?.engagements ?? [], (e) => e.date);
+  const engagements = past((ctx.deal?.engagements ?? []).filter((e) => !meetingNotHeld(e)), (e) => e.date);
   const meetings = past(ctx.meetings ?? [], (m) => m.meeting_started_at);
 
   // Contact = échange avec le client. Une note HubSpot est interne : elle
@@ -154,7 +173,7 @@ function extractSignals(ctx: ClientEnrichmentContext, now: number) {
   const addPerson = (email: string | null | undefined, name: string | null | undefined) => {
     const e = email?.trim().toLowerCase();
     const domain = e?.split("@")[1];
-    if (!e || !domain || OWN_DOMAINS.has(domain) || NOREPLY.test(e)) return;
+    if (!e || !domain || isCoachelloEmail(e) || NOREPLY.test(e)) return;
     if (!people.has(e) || (name && people.get(e) === e)) people.set(e, name?.trim() || e);
   };
   for (const m of meetings90) {

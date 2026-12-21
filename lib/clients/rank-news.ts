@@ -86,7 +86,7 @@ const IMPORTANCE_TO_INTEREST: Record<NewsImportance, number> = { high: 0.9, medi
 export async function rankClientNews(
   items: NewsItem[],
   opts: { companyName: string; userId?: string | null; feature?: string; programContext?: string | null },
-): Promise<{ items: NewsItem[]; ignored: number }> {
+): Promise<{ items: NewsItem[]; ignored: number; error?: string }> {
   if (items.length === 0 || !process.env.ANTHROPIC_API_KEY) return { items, ignored: 0 };
 
   const model = await getModelPreference("clients", NEWS_RANK_MODEL);
@@ -139,10 +139,10 @@ ${NO_EM_DASH_RULE_EN}`;
     }
   } catch (e) {
     console.warn(`[clients/rank-news] ranking failed for "${opts.companyName}":`, e instanceof Error ? e.message : e);
-    return { items, ignored: 0 };
+    return { items, ignored: 0, error: e instanceof Error ? e.message : String(e) };
   }
 
-  if (parsed.length === 0) return { items, ignored: 0 };
+  if (parsed.length === 0) return { items, ignored: 0, error: "The AI returned no ranking" };
 
   const byIndex = new Map<number, RankResult>();
   for (const r of parsed) byIndex.set(r.index, r);

@@ -623,6 +623,9 @@ export type Health = HealthSnapshot & {
   // (null si la génération échoue ou pas de signal). Pas stockée dans les
   // snapshots d'historique, c'est une lecture du moment présent.
   summary?: string | null;
+  // "ai" : rédigée par l'IA et contrôlée en code ; "facts" : écrite par le code
+  // à partir des dates (IA indisponible, ou phrase rejetée par le contrôle).
+  summary_source?: "ai" | "facts";
 };
 
 // Next actions (onglet Key insights) : 1 à 3 actions, chacune avec un owner,
@@ -761,7 +764,14 @@ export type RefreshReport = {
   auto_added_meetings?: Array<{ recording_id: string; meeting_title: string | null; meeting_started_at: string | null }>;
   notes?: string[];
   skipped_no_activity?: boolean;
+  // Échec complet : rien n'a été mis à jour, la fiche montre les données d'avant.
   error?: string;
+  // Échec partiel (IA indisponible) : le score est à jour, les blocs nommés
+  // gardent leur version précédente. Affiché en bandeau sur la fiche.
+  ai_errors?: Array<{ part: string; error: string }>;
+  // Les nouveautés n'ont pas pu être extraites : le refresh suivant relit les
+  // fields même sans activité plus récente, et last_refreshed_at n'avance pas.
+  pending_extraction?: boolean;
 };
 
 // ── Facturation (onglet "Historique" du fichier revenue Google Drive) ─────────

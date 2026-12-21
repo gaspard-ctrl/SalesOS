@@ -21,7 +21,8 @@ import { fetchClientNews, mergeNewsHistory } from "./news";
 import { rankClientNews } from "./rank-news";
 import { computeHealth, computeInsights } from "./health";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
-import { generateInsightsAI } from "./insights-ai";
+import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
+import { resolveContractEnd } from "./lifecycle";
 import { generateCoachBrief } from "./coach-brief";
 import { generateDealRecap } from "./deal-recap";
 import { generateHubspotSuggestions } from "./hubspot-suggestions";
@@ -108,6 +109,7 @@ type ClientRefreshRow = {
     discovered_at: string;
   }> | null;
   declined_claap_recording_ids: string[] | null;
+  last_refresh_report: RefreshReport | null;
   deal_recap: DealRecap | null;
   coach_brief: CoachBrief | null;
   coach_brief_generated_at: string | null;
@@ -157,7 +159,7 @@ export async function runClientRefresh(
   },
 ): Promise<RunRefreshResult> {
   const trigger = opts?.trigger ?? "manual";
-  const removedIds = new Set(opts?.removedRecordingIds ?? []);
+  let removedIds = new Set(opts?.removedRecordingIds ?? []);
 
   // select("*") plutôt qu'une liste : la colonne coach_brief_edited_at (migration
   // clients_v2_tabs_refresh.sql) peut ne pas exister encore, elle arrive alors
@@ -181,6 +183,17 @@ export async function runClientRefresh(
 
     const declinedIds = row.declined_claap_recording_ids ?? [];
     const notes: string[] = [];
+    // Parties laissées dans leur version précédente parce que l'IA a échoué.
+    const aiErrors: NonNullable<RefreshReport["ai_errors"]> = [];
+    const aiFailed = (part: string, e: unknown) => {
+      const error = e instanceof Error ? e.message : String(e);
+      console.warn(`[clients/refresh/${clientId}] ${part} failed:`, error);
+      aiErrors.push({ part, error });
+    };
+    // Extraction ratée au passage précédent : à refaire, y compris pour un
+    // meeting retiré entre-temps (ses fields doivent se vider).
+    const pendingExtraction = !!row.last_refresh_report?.pending_extraction;
+    if (pendingExtraction && removedIds.size === 0) removedIds = new Set(declinedIds);
 
     // ── Nouveaux meetings Claap : retenus automatiquement ─────────────────────
     // "Connu" = indexé sous ce deal ou un de ses deals liés (deal Customer
@@ -328,7 +341,7 @@ export async function runClientRefresh(
     // les fields qu'il appuyait doivent être relus sans lui. Une fusion aussi.
     // Programmes : mêmes déclencheurs, plus "jamais détectés" et la demande
     // explicite. Ignorés tant que la migration clients_programs.sql manque.
-    const needFields = newActivityCount > 0 || addedCompanies.length > 0 || removedIds.size > 0 || !!opts?.reextract;
+    const needFields = newActivityCount > 0 || addedCompanies.length > 0 || removedIds.size > 0 || !!opts?.reextract || pendingExtraction;
     const programsSupported = row.programs !== undefined;
     // Jamais détectés par l'IA (même si un programme a été ajouté à la main).
     const neverDetected = !row.programs_detected_at;
@@ -381,14 +394,16 @@ export async function runClientRefresh(
         });
         return assignProgramIds(detected, new Set((row.programs ?? []).map((p) => p.id)));
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        console.warn(`[clients/refresh/${clientId}] program detection failed:`, msg);
-        notes.push(`Program detection failed: ${msg}. The programs shown are the previous ones.`);
+        aiFailed("Programs", e);
         return null;
       }
     };
 
-    const [, detectedPrograms] = await Promise.all([fieldsTask(), programsTask()]);
+    // Une extraction ratée n'arrête plus le refresh : le score se calcule sans
+    // IA, il doit rester à jour même quand elle est indisponible. Les nouveautés
+    // restent "à lire" (pending_extraction).
+    const [, detectedPrograms] = await Promise.all([fieldsTask().catch((e) => aiFailed("Account fields", e)), programsTask()]);
+    const extractionFailed = aiErrors.length > 0;
     const fieldsNow = (updatePayload.fields_json as Partial<ClientFields>) ?? row.fields_json ?? {};
 
     // Fusion des programmes détectés (refaite sur la version fraîche juste avant
@@ -443,7 +458,7 @@ export async function runClientRefresh(
     const briefPromise =
       briefOutdated && !briefEditedByHand
         ? generateCoachBrief(ctx, userId).catch((e) => {
-            console.warn(`[clients/refresh/${clientId}] coach brief failed:`, e instanceof Error ? e.message : e);
+            aiFailed("Coach brief", e);
             return null;
           })
         : Promise.resolve(null);
@@ -498,9 +513,16 @@ export async function runClientRefresh(
             summarizePrograms({ fields_json: fieldsNow, programs: programsNow })
               .active.map((p) => [p.name, p.population].filter(Boolean).join(", "))
               .join("; ") || null,
-        }).catch(() => ({ items: freshNews.items, ignored: 0 }));
-        freshNews.items = ranked.items;
-        freshNews.ignored_count = ranked.ignored;
+        });
+        if (ranked.error) {
+          // Non triées, elles effaceraient l'importance des news déjà connues
+          // (et le signal "news à risque" du score) : on garde l'historique.
+          aiFailed("Company news", ranked.error);
+          freshNews.items = [];
+        } else {
+          freshNews.items = ranked.items;
+          freshNews.ignored_count = ranked.ignored;
+        }
       }
       const { news, newImportantCount } = mergeNewsHistory(row.news, freshNews);
       newsNew = newImportantCount;
@@ -539,36 +561,37 @@ export async function runClientRefresh(
       tone: toneRes.tone,
       toneError: toneRes.error,
     });
-    const aiInsights = await generateInsightsAI({
-      ctx,
-      health,
-      fields: fieldsNow,
-      programs: programsNow,
-      news: newsForInsights,
-      closedwonAt: row.closedwon_at,
-      hubspotNextStep: dealFields?.hs_next_step ?? null,
-      contractEndDate: dealFields?.contract_end_date ?? null,
-      previous: row.insights,
-      userId,
-    }).catch((e) => {
-      console.warn(`[clients/refresh/${clientId}] AI insights failed:`, e instanceof Error ? e.message : e);
-      return null;
-    });
+    // IA en échec : les Next actions et watch points précédents restent, datés,
+    // et la fiche le dit. Les règles ne servent que si rien n'a jamais été écrit.
     let insights: Insights;
-    if (aiInsights) {
-      insights = aiInsights;
-    } else {
-      // Fallback règles : on garde quand même les actions faites récemment.
-      const fallback = computeInsights(ctx, health);
-      const recentDone = (row.insights?.actions ?? []).filter(
-        (a) => a.done_at && Date.now() - new Date(a.done_at).getTime() < 30 * 24 * 60 * 60 * 1000,
-      );
-      insights = { ...fallback, actions: [...fallback.actions, ...recentDone] };
+    try {
+      insights = await generateInsightsAI({
+        ctx,
+        health,
+        fields: fieldsNow,
+        programs: programsNow,
+        news: newsForInsights,
+        closedwonAt: row.closedwon_at,
+        hubspotNextStep: dealFields?.hs_next_step ?? null,
+        contractEndDate: dealFields?.contract_end_date ?? null,
+        previous: row.insights,
+        userId,
+      });
+    } catch (e) {
+      aiFailed("Next actions and watch points", e);
+      insights = keepOrFallbackInsights(row.insights, computeInsights(ctx, health)).insights;
     }
-    health.summary = await generateHealthSummary(ctx, health, userId).catch((e) => {
-      console.warn(`[clients/refresh/${clientId}] health summary failed:`, e instanceof Error ? e.message : e);
-      return null;
+    // Toujours une phrase : sans IA, elle est écrite à partir des dates.
+    const summary = await generateHealthSummary(ctx, health, {
+      userId,
+      contractEnd: resolveContractEnd({
+        contractEndDate: dealFields?.contract_end_date ?? null,
+        closedwonAt: row.closedwon_at,
+        conversationsField: fieldsNow.planning?.fin_contrat_le,
+      }).date,
     });
+    health.summary = summary.text;
+    health.summary_source = summary.source;
 
     const existingHistory = Array.isArray(row.health_history) ? row.health_history : [];
     const trimmedHistory = [
@@ -621,6 +644,8 @@ export async function runClientRefresh(
         : undefined,
       // Fields non ré-analysés (rien de nouveau, ni company ajoutée, ni meeting retiré).
       skipped_no_activity: !needFields,
+      ai_errors: aiErrors.length > 0 ? aiErrors : undefined,
+      pending_extraction: extractionFailed || undefined,
     };
 
     // Programmes : refusion de la détection sur la version relue maintenant.
@@ -657,8 +682,14 @@ export async function runClientRefresh(
     updatePayload.health_history = trimmedHistory;
     updatePayload.insights = insights;
     updatePayload.last_health_run_at = new Date().toISOString();
-    updatePayload.last_refreshed_at = report.refreshed_at;
     updatePayload.last_refresh_report = report;
+    if (extractionFailed) {
+      // Rien de ce qui marque une nouveauté comme lue n'est enregistré : le
+      // prochain refresh la reverra comme nouvelle.
+      for (const key of ["discovered_claap_recordings", "confirmed_claap_recordings", "account_companies", "slack_channels"]) delete updatePayload[key];
+    } else {
+      updatePayload.last_refreshed_at = report.refreshed_at;
+    }
     updatePayload.updated_at = report.refreshed_at;
 
     const { error: updateErr } = await db.from("clients").update(updatePayload).eq("id", clientId);
@@ -681,6 +712,7 @@ export async function runClientRefresh(
           new_activity_count: 0,
           changed_fields: [],
           error: errMsg,
+          pending_extraction: row.last_refresh_report?.pending_extraction,
         } satisfies RefreshReport,
       })
       .eq("id", clientId);

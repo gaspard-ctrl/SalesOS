@@ -19,12 +19,13 @@ import { getClientBilling } from "./billing-link";
 import { mergedDealIdsOf } from "./merge";
 import { computeHealth, computeInsights } from "./health";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
-import { generateInsightsAI } from "./insights-ai";
+import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
+import { resolveContractEnd } from "./lifecycle";
 import { notifyOwnerOfEnrichedClient } from "./notify-owner";
 import { generateHubspotSuggestions } from "./hubspot-suggestions";
 import { fetchHubspotDealFields } from "./hubspot-fields";
 import { assignProgramIds, detectClientPrograms, loadLatestPrograms, mergePrograms } from "./programs";
-import type { AccountCompany, ClientFields, ClientProgram, CoachBrief, News } from "./types";
+import type { AccountCompany, ClientFields, ClientProgram, CoachBrief, Insights, News } from "./types";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "../models/compat";
 
@@ -284,8 +285,10 @@ export async function runClientEnrichment(
           companyName: ctx.deal?.company?.name ?? ctx.deal?.name ?? "",
           userId,
           feature: "clients_news_rank",
-        }).catch(() => ({ items: news.items, ignored: 0 }));
-        news.items = ranked.items;
+        });
+        // Tri en échec : pas de news non triées sur la fiche, l'historique reste.
+        if (ranked.error) news.errors = [...(news.errors ?? []), `sorting failed (${ranked.error})`];
+        news.items = ranked.error ? [] : ranked.items;
         news.ignored_count = ranked.ignored;
       }
       updatePayload.news = mergeNewsHistory((row.news as News | null) ?? null, news).news;
@@ -336,9 +339,11 @@ export async function runClientEnrichment(
       tone: toneRes.tone,
       toneError: toneRes.error,
     });
-    // Reco IA (anglais, orientée closed-won), best-effort -> fallback règles EN.
-    const insights =
-      (await generateInsightsAI({
+    // Reco IA (anglais, orientée closed-won). En échec : les précédentes si la
+    // fiche en avait (re-run), sinon les règles.
+    let insights: Insights;
+    try {
+      insights = await generateInsightsAI({
         ctx,
         health,
         fields: fieldsForInsights,
@@ -349,24 +354,25 @@ export async function runClientEnrichment(
         contractEndDate,
         previous: null,
         userId,
-      }).catch((e) => {
-        console.warn(
-          `[clients/enrich/${clientId}] AI insights failed:`,
-          e instanceof Error ? e.message : e,
-        );
-        return null;
-      })) ?? computeInsights(ctx, health);
+      });
+    } catch (e) {
+      console.warn(`[clients/enrich/${clientId}] AI insights failed:`, e instanceof Error ? e.message : e);
+      insights = keepOrFallbackInsights(row.insights as Insights | null, computeInsights(ctx, health)).insights;
+    }
 
-    // Phrase d'explication du score, ancrée sur les derniers échanges. Séquentiel
-    // (après Promise.all) car elle a besoin du score/label déjà calculés.
-    // Best-effort : un échec ne casse pas l'enrichissement.
-    health.summary = await generateHealthSummary(ctx, health, userId).catch((e) => {
-      console.warn(
-        `[clients/enrich/${clientId}] health summary failed:`,
-        e instanceof Error ? e.message : e,
-      );
-      return null;
+    // Phrase d'explication du score, ancrée sur les derniers échanges. Après le
+    // calcul (elle a besoin du score). Ne throw pas : sans IA, elle est écrite à
+    // partir des dates.
+    const summary = await generateHealthSummary(ctx, health, {
+      userId,
+      contractEnd: resolveContractEnd({
+        contractEndDate,
+        closedwonAt,
+        conversationsField: fieldsForInsights.planning?.fin_contrat_le,
+      }).date,
     });
+    health.summary = summary.text;
+    health.summary_source = summary.source;
 
     // health_history : on append le snapshot courant (score + label + drivers
     // + computed_at) en gardant les 24 derniers (~ 2 ans si on cron-iser

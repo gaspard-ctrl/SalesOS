@@ -252,6 +252,8 @@ function slimRefreshReport(r: ClientRow["last_refresh_report"]) {
     notes: r.notes?.length ? r.notes : undefined,
     skipped_no_activity: r.skipped_no_activity ?? false,
     error: r.error ?? undefined,
+    // Échec partiel : ces parties de la fiche datent d'un refresh précédent.
+    not_updated: r.ai_errors?.length ? r.ai_errors : undefined,
   };
 }
 

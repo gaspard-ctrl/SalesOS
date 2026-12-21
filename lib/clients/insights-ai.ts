@@ -4,6 +4,8 @@ import { logUsage } from "../log-usage";
 import { getModelPreference } from "../models/get-model-preference";
 import { NO_EM_DASH_RULE_EN } from "@/lib/no-em-dash";
 import type { ClientEnrichmentContext } from "./context";
+import { describeExchange, engagementContent, exchangeFacts, findUnsupportedClaim, listClientExchanges, meetingContent } from "./exchanges";
+import { driverWithoutDays, meetingNotHeld } from "./health";
 import { computeAccountPhase, PHASE_GUIDANCE } from "./lifecycle";
 import { summarizePrograms } from "./program-summary";
 import {
@@ -31,8 +33,8 @@ import { withForcedTool } from "../models/compat";
 // déclenche. La phase du compte (onboarding / running / renewal) cadre les
 // recos. Les actions déjà faites (30 j) sont passées au modèle pour ne pas les
 // reproposer, et les actions encore ouvertes pour garder un plan stable d'une
-// semaine à l'autre. Best-effort : null en cas d'échec, l'appelant retombe sur
-// computeInsights (règles).
+// semaine à l'autre. Throw en cas d'échec : l'appelant garde alors les actions
+// et watch points précédents (keepOrFallbackInsights) et le signale sur la fiche.
 
 const INSIGHTS_MODEL = "claude-sonnet-5-5";
 const RECENT_DAYS = 45;
@@ -170,8 +172,21 @@ export type GenerateInsightsInput = {
   userId: string | null;
 };
 
-export async function generateInsightsAI(input: GenerateInsightsInput): Promise<Insights | null> {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
+/**
+ * Insights à garder quand la génération IA échoue : les précédents s'ils
+ * viennent de l'IA (datés par generated_at, la fiche dit qu'ils n'ont pas été
+ * mis à jour), sinon les règles. Un échec n'efface jamais des watch points.
+ */
+export function keepOrFallbackInsights(previous: Insights | null | undefined, rules: Insights): { insights: Insights; kept: boolean } {
+  const byRules = (a: InsightAction) => !!a.id?.startsWith("rule-");
+  const fromAI = !!previous && ((previous.watch_points?.length ?? 0) > 0 || (previous.highlights?.length ?? 0) > 0 || previous.actions.some((a) => !a.done_at && !byRules(a)));
+  if (previous && fromAI) return { insights: previous, kept: true };
+  const recentDone = (previous?.actions ?? []).filter((a) => a.done_at && isRecent(a.done_at, DONE_RETENTION_DAYS));
+  return { insights: { ...rules, actions: [...rules.actions, ...recentDone] }, kept: false };
+}
+
+export async function generateInsightsAI(input: GenerateInsightsInput): Promise<Insights> {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY missing");
   const { ctx, health, fields, news, previous, userId } = input;
 
   const model = await getModelPreference("clients", INSIGHTS_MODEL);
@@ -179,7 +194,7 @@ export async function generateInsightsAI(input: GenerateInsightsInput): Promise<
   const company = deal?.company?.name ?? deal?.name ?? "the account";
 
   const kickoff = fieldValue(fields, "planning", "kickoff_envisage_le");
-  const { phase, daysSinceSignature, daysToContractEnd, contractEnd } = computeAccountPhase({
+  const { phase, contractEnd } = computeAccountPhase({
     closedwonAt: input.closedwonAt,
     kickoffDate: typeof kickoff === "string" ? kickoff : null,
     contractEndDate: input.contractEndDate,
@@ -195,18 +210,18 @@ export async function generateInsightsAI(input: GenerateInsightsInput): Promise<
   const meetingsForPrompt = recentMeetings.length > 0 ? recentMeetings : meetingsDesc.slice(0, 2);
   const meetingsBlock = meetingsForPrompt
     .map((m) => {
-      const body = m.meeting_recap_summary?.slice(0, 1200) || (m.transcript_text ? `(transcript excerpt) ${m.transcript_text.slice(0, 1500)}` : "(no recap)");
+      const body = meetingContent(m) || "(content not available to you)";
       return `- [Claap ${day(m.meeting_started_at)}] ${m.meeting_title ?? "Meeting"}: ${body}`;
     })
     .join("\n");
 
   const engagementsBlock = (deal?.engagements ?? [])
-    .filter((e) => isRecent(e.date, RECENT_DAYS))
+    .filter((e) => isRecent(e.date, RECENT_DAYS) && !meetingNotHeld(e))
     .sort((a, b) => new Date(b.date as string).getTime() - new Date(a.date as string).getTime())
     .slice(0, 15)
     .map((e) => {
       const dir = e.type === "email" && e.direction ? (e.direction === "in" ? " (from client)" : " (to client)") : "";
-      return `- [HubSpot ${e.type}${dir} ${day(e.date)}] ${e.title ? `${e.title}: ` : ""}${(e.body ?? "").replace(/\s+/g, " ").slice(0, 400)}`;
+      return `- [HubSpot ${e.type}${dir} ${day(e.date)}] ${e.title ? `${e.title}: ` : ""}${engagementContent(e, 900)}`;
     })
     .join("\n");
 
@@ -273,14 +288,18 @@ export async function generateInsightsAI(input: GenerateInsightsInput): Promise<
 
   const labelEn = health.label === "green" ? "healthy" : health.label === "yellow" ? "needs attention" : "at risk";
   const today = new Date().toISOString().slice(0, 10);
+  const facts = exchangeFacts(listClientExchanges(ctx));
 
   const prompt = `You help the Account Manager (AM) and Customer Success (CS) of Coachello (B2B leadership coaching) manage the client **${company}**. Today is ${today}.
 
 ACCOUNT
 - Phase: ${PHASE_GUIDANCE[phase]}
-- Signed: ${input.closedwonAt?.slice(0, 10) ?? "unknown"}${daysSinceSignature !== null ? ` (${daysSinceSignature} days ago)` : ""} · Amount: ${deal?.amount != null ? `${deal.amount}€` : "unknown"}
-- Contract end: ${contractEnd.date?.slice(0, 10) ?? "unknown"}${daysToContractEnd !== null ? ` (in ${daysToContractEnd} days)` : ""}${contractEnd.from === "conversations" ? " (not in HubSpot, found in the conversations)" : ""}
-- Health: ${health.score}/100, ${labelEn}. Drivers: ${health.drivers?.join("; ") || "(none)"}
+- Signed: ${input.closedwonAt?.slice(0, 10) ?? "unknown"} · Amount: ${deal?.amount != null ? `${deal.amount}€` : "unknown"}
+- Contract end: ${contractEnd.date?.slice(0, 10) ?? "unknown"}${contractEnd.from === "conversations" ? " (not in HubSpot, found in the conversations)" : ""}
+- Health: ${health.score}/100, ${labelEn}. Drivers: ${health.drivers?.map(driverWithoutDays).join("; ") || "(none)"}
+- Last exchange with the client: ${facts.last ? describeExchange(facts.last) : "none found"}
+- Last email from the client: ${facts.lastFromClient ? describeExchange(facts.lastFromClient) : "none found"}
+- Last meeting: ${facts.lastMeeting ? describeExchange(facts.lastMeeting) : "none found"}
 - HubSpot next step: ${input.hubspotNextStep?.trim() || "(none)"}
 
 FICHE ("missing" = not captured yet)
@@ -310,6 +329,11 @@ Call the client_insights tool.
 - highlights: up to 3 facts from the recent activity that the team must know, with date and source. Not the actions again.
 - watch_points: up to 3 short risks (max 8 words each).
 - program_id: when an action is about one program (its set-up, launch, adoption, renewal), give that program's id from PROGRAMS; null when it is about the whole account.
+Accuracy (the team acts on this, a wrong fact is worse than a missing one):
+- Only state what is written above. When the fiche and a more recent email, meeting or Slack message disagree (a count, a date, a name, a status), the most recent source wins, and an older figure is not repeated.
+- Never write how long something has lasted or how many days are left ("68 days silent", "renewal in 101 days"): this page is read for a week, give the date instead ("no meeting since 9 Sep", "contract ends 1 Apr").
+- An email from our team is not a signal from the client: interest, agreement or satisfaction only comes from what the client wrote or said.
+- A risk or an action already answered in a later exchange is resolved: drop it.
 Be very concise everywhere: this is read in 10 seconds. Write everything in English.
 
 ${NO_EM_DASH_RULE_EN}`;
@@ -329,12 +353,22 @@ ${NO_EM_DASH_RULE_EN}`;
   logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_insights");
 
   const toolBlock = msg.content.find((b) => b.type === "tool_use");
-  if (!toolBlock || !("input" in toolBlock)) return null;
+  if (!toolBlock || !("input" in toolBlock)) throw new Error("The AI returned no insights");
 
   const raw = toolBlock.input as { actions?: unknown; highlights?: unknown; watch_points?: unknown };
   const openIds = new Set(openPrev.map((a) => a.id as string));
   const owners = new Set(["AM", "CS", "AE"]);
   const dues = new Set(["this_week", "next_2_weeks", "this_month"]);
+
+  // Une durée, un nombre ou une date que le prompt ne contient pas : inventé, on
+  // retire la phrase (l'action reste, sans son "why").
+  // Le plan précédent ne compte pas comme preuve : il peut être périmé.
+  const material = openBlock ? prompt.replace(openBlock, "") : prompt;
+  const supported = (text: string): boolean => {
+    const problem = findUnsupportedClaim(text, material);
+    if (problem) console.warn(`[clients/insights] dropped (${problem}): ${text}`);
+    return !problem;
+  };
 
   const actions: InsightAction[] = (Array.isArray(raw.actions) ? raw.actions : [])
     .map((a: Record<string, unknown>) => {
@@ -343,7 +377,7 @@ ${NO_EM_DASH_RULE_EN}`;
       return {
         id: reuse ?? randomUUID(),
         title,
-        why: typeof a.why === "string" && a.why.trim() ? a.why.trim() : undefined,
+        why: typeof a.why === "string" && a.why.trim() && supported(a.why) ? a.why.trim() : undefined,
         owner: owners.has(a.owner as string) ? (a.owner as InsightAction["owner"]) : null,
         due: dues.has(a.due as string) ? (a.due as InsightAction["due"]) : null,
         priority: (a.priority === "high" ? "high" : "medium") as InsightAction["priority"],
@@ -353,7 +387,7 @@ ${NO_EM_DASH_RULE_EN}`;
         done_by: null,
       };
     })
-    .filter((a) => a.title)
+    .filter((a) => a.title && supported(a.title))
     .slice(0, 3);
 
   const highlights: InsightHighlight[] = (Array.isArray(raw.highlights) ? raw.highlights : [])
@@ -362,15 +396,16 @@ ${NO_EM_DASH_RULE_EN}`;
       date: typeof h.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(h.date) ? h.date.slice(0, 10) : null,
       source: parseSource(h.source),
     }))
-    .filter((h) => h.text)
+    .filter((h) => h.text && supported(h.text))
     .slice(0, 3);
 
   const watchPoints = (Array.isArray(raw.watch_points) ? raw.watch_points : [])
     .filter((w): w is string => typeof w === "string" && w.trim().length > 0)
     .map((w) => w.trim())
+    .filter(supported)
     .slice(0, 3);
 
-  if (actions.length === 0 && highlights.length === 0) return null;
+  if (actions.length === 0 && highlights.length === 0) throw new Error("The AI returned no insights");
 
   // Les actions faites récemment restent stockées (masquées dans l'UI, "N done
   // this week") : c'est ce qui permet au prochain refresh de ne pas les reproposer.
