@@ -8,7 +8,7 @@ import type { ClientRow } from "@/lib/clients/types";
 import { ProgramLinkSelect } from "../../program-link-select";
 import { scoreColor } from "../../score-explain";
 import { Card } from "../../ui";
-import { FIRST, Head, LAST, TD, TH, fmtN, fmtP, programNotJudged, rate, startColor } from "./shared";
+import { FIRST, Head, LAST, TD, TH, completedOf, fmtN, fmtP, programNotJudged, rate, startColor } from "./shared";
 
 // Programmes plateforme du compte : ceux où il reste le plus d'inscrits à
 // démarrer d'abord, cinq au plus tant qu'on ne déplie pas. Les programmes sans
@@ -41,7 +41,7 @@ export function ProgramsCard({ client, adoption, programs, isAdmin, onChanged, o
         <>
           {rows.length > 0 && (
             <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 840 }}>
                 <thead>
                   <tr>
                     <th scope="col" style={{ ...TH, ...FIRST }}>
@@ -52,12 +52,14 @@ export function ProgramsCard({ client, adoption, programs, isAdmin, onChanged, o
                     <th scope="col" style={TH}>Started</th>
                     <th scope="col" style={TH}>Left to start</th>
                     <th scope="col" style={TH}>Sessions per user</th>
+                    <th scope="col" style={TH} title="Users whose coaching is completed on the platform (status Completed), out of the users it gives a status to. Human programs only.">Completed</th>
                     <th scope="col" style={{ ...TH, ...LAST }} title="Program of Knowledge, Program scope that this one matches">In the conversations</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map(({ p, name, score }) => {
                     const u = score ? p.usage : null;
+                    const done = completedOf(u);
                     return (
                       <tr key={p.program_id} style={{ opacity: u ? 1 : 0.65 }}>
                         <th scope="row" style={{ ...TD, ...FIRST, fontWeight: 600 }}>
@@ -83,6 +85,7 @@ export function ProgramsCard({ client, adoption, programs, isAdmin, onChanged, o
                         <td style={TD}>{u ? `${fmtN(u.started)} (${fmtP(rate(u.started, u.enrolled))})` : "-"}</td>
                         <td style={{ ...TD, fontWeight: 700, color: startColor(u, programNotJudged(p, adoption)) }}>{u ? fmtN(leftToStart(p)) : "-"}</td>
                         <td style={TD}>{u?.avg_sessions_per_started?.toFixed(1) ?? "-"}</td>
+                        <td style={TD} title={done ? `${fmtN(done.ongoing)} ongoing, ${fmtN(done.paused)} paused` : undefined}>{done ? `${fmtN(done.completed)} (${fmtP(rate(done.completed, done.of))})` : "-"}</td>
                         <td style={{ ...TD, ...LAST }}>{u ? <ProgramLinkSelect clientId={client.id} p={p} programs={client.programs} isAdmin={isAdmin} onChanged={onChanged} /> : "-"}</td>
                       </tr>
                     );

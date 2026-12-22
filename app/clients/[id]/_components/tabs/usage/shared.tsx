@@ -67,8 +67,11 @@ export function otherType(a: ClientAdoption): CoachingType | null {
   return (a.usage[other]?.all?.usage?.started ?? 0) >= 5 ? other : null;
 }
 
+// Statut Completed de la plateforme : calcul pur partagé avec l'outil agent.
+export { completedOf } from "@/lib/platform/normalize";
+
 // Du plus clair au plus foncé : une étape de plus dans le parcours.
-export const STEP_COLORS = ["#cfc8bd", "#b8a698", "#9a7f70", "#7a6256", "#5b4a42"] as const;
+export const STEP_COLORS = ["#cfc8bd", "#b8a698", "#9a7f70", "#7a6256", "#5b4a42", "#3e322d"] as const;
 
 export function Head({ title, note, right, style }: { title: React.ReactNode; note?: React.ReactNode; right?: React.ReactNode; style?: React.CSSProperties }) {
   return (

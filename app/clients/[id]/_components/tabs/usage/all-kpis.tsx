@@ -4,10 +4,11 @@ import { COLORS } from "@/app/clients/_components/theme";
 import type { ClientAdoption } from "@/lib/clients/adoption-types";
 import type { ScoredProgram } from "@/lib/clients/platform-programs";
 import type { CoachingType, RatingStat, UsageCounts } from "@/lib/platform/normalize";
+import { billingMode, billingUnit } from "@/lib/platform/billing";
 import { fmtYmd, type PeriodKey } from "@/lib/platform/windows";
 import { Card } from "../../ui";
 import { byLeftToStart } from "./programs-card";
-import { FIRST, Head, Kpi, LAST, LEVEL_COLOR, STEP_COLORS, TD, TH, cameBack, consumptionColor, fmtN, fmtP, notJudged, onboardingOf, programNotJudged, rate, startColor } from "./shared";
+import { FIRST, Head, Kpi, LAST, LEVEL_COLOR, STEP_COLORS, TD, TH, cameBack, completedOf, consumptionColor, fmtN, fmtP, notJudged, onboardingOf, programNotJudged, rate, startColor } from "./shared";
 
 // Vue "All KPIs" de l'onglet Usage (demande d'Arthur du 2026-12-21, pour les
 // CSM qui veulent le détail) : où les users s'arrêtent, tous les KPI avec les
@@ -28,6 +29,9 @@ export function WhereUsersStop({ u, judged, returns = true }: { u: UsageCounts; 
     { label: "Had a first session", n: u.started, color: STEP_COLORS[3] },
     ...(returns ? [{ label: "Came back", n: cameBack(u), color: STEP_COLORS[4] }] : []),
   ];
+  // Fin du parcours (statut Completed, toujours All time ici). Ceux qui n'y
+  // sont pas encore sont surtout en cours : pas de "did not get here".
+  const done = completedOf(u);
   return (
     <Card padding="16px 20px 20px">
       <Head title="Where users stop" note="All time" />
@@ -55,6 +59,20 @@ export function WhereUsersStop({ u, judged, returns = true }: { u: UsageCounts; 
               </div>
             );
           })}
+          {done && (
+            <div style={{ minWidth: 0 }} title="Coaching completed on the platform (status Completed). The rate is computed on the users the platform gives a status to.">
+              <div style={{ height: 80, display: "flex", alignItems: "flex-end", borderBottom: `1px solid ${COLORS.ink5}` }}>
+                <div style={{ width: "100%", height: `${Math.max(3, Math.min(100, (done.completed / done.of) * 100))}%`, background: STEP_COLORS[5], borderRadius: "6px 6px 0 0" }} />
+              </div>
+              <div style={{ marginTop: 8, fontSize: 13, color: COLORS.ink1 }}>Completed the coaching</div>
+              <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: "-0.02em", color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>
+                {fmtN(done.completed)} <span style={{ fontSize: 13, fontWeight: 400, letterSpacing: 0, color: COLORS.ink2 }}>{fmtP(rate(done.completed, done.of))}</span>
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 500, color: COLORS.ink2 }}>
+                {fmtN(done.ongoing)} ongoing, {fmtN(done.paused)} paused
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -157,11 +175,14 @@ function RightNow({ adoption, type }: { adoption: ClientAdoption; type: Coaching
     items.push({ label: "Coaching ongoing", value: fmtN(u.status.ongoing), sub: "users" }, { label: "Coaching completed", value: fmtN(u.status.completed), sub: "users" }, { label: "Paused", value: fmtN(u.status.paused), sub: "users" });
   }
   if (adoption.types.human && c) {
+    const mode = billingMode(c.subscription_method);
+    const Unit = billingUnit(mode, true);
+    if (mode) items.push({ label: "Billing method", value: mode.label, sub: mode.method === "mixed" ? "several platform accounts" : mode.capped ? "bought upfront" : "billed on use, no cap" });
     if (c.credits_total) {
-      items.push({ label: "Credits left", value: fmtN(c.credits_remaining ?? Math.max(0, c.credits_total - (c.credits_used ?? 0))), sub: `of ${fmtN(c.credits_total)} purchased` });
+      items.push({ label: `${Unit} left`, value: fmtN(c.credits_remaining ?? Math.max(0, c.credits_total - (c.credits_used ?? 0))), sub: `of ${fmtN(c.credits_total)} purchased` });
       items.push({ label: "Consumption pace", value: c.pace?.toFixed(2) ?? "-", sub: c.pace !== null ? `${fmtP(c.used_pct)} used, ${fmtP(c.elapsed_pct)} elapsed` : "no contract dates", color: consumptionColor(adoption) });
     } else {
-      items.push({ label: "Credits used", value: fmtN(c.credits_used), sub: "billed on use, no total" });
+      items.push({ label: `${Unit} used`, value: fmtN(c.credits_used), sub: "billed on use, no total" });
     }
   }
   items.push(

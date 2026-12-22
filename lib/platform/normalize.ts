@@ -96,6 +96,25 @@ function round(n: number, digits = 2): number {
   return Math.round(n * f) / f;
 }
 
+/**
+ * Coachés au statut "Completed" de la plateforme : parcours de coaching
+ * terminé (demande d'Arthur du 2026-12-22). Humain seulement (statuts à 0 en
+ * AI). Les statuts portent sur leur propre population (somme des quatre
+ * statuts, à 1 près des inscrits en All time) : le taux se calcule sur cette
+ * somme, jamais sur les inscrits. Sur une période (d30, d90, contract) ils ne
+ * suivent PAS la cohorte d'inscription (ex. 44 completed pour 8 inscrits) :
+ * à n'utiliser qu'avec l'usage All time. null si la plateforme ne donne aucun
+ * statut.
+ */
+export function completedOf(u: UsageCounts | null | undefined): { completed: number; ongoing: number; paused: number; of: number } | null {
+  const s = u?.status;
+  const completed = s?.completed;
+  if (!s || completed === null || completed === undefined) return null;
+  const of = (s.not_started ?? 0) + (s.ongoing ?? 0) + completed + (s.paused ?? 0);
+  if (of === 0) return null;
+  return { completed, ongoing: s.ongoing ?? 0, paused: s.paused ?? 0, of };
+}
+
 export function usageFromRaw(raw: RawKpiRow): UsageCounts {
   const anomalies: string[] = [];
   const delay = num(raw.avg_days_to_first_session);

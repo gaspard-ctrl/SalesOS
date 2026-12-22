@@ -8,6 +8,7 @@ import { SortButton } from "@/components/ui/data-table";
 import type { ClientPortfolioItem, PortfolioPlatformProgram } from "@/lib/clients/portfolio";
 import { PROGRAM_MIN_ENROLLED, healthLabel } from "@/lib/clients/platform-programs";
 import type { ClientTier } from "@/lib/clients/tier";
+import { billingMode, billingUnit, type BillingMode } from "@/lib/platform/billing";
 import { HEALTH_STYLE } from "./health-badge";
 import { TierSelect } from "./tier-select";
 import { NotInSheetButton } from "./billing-link-modal";
@@ -97,26 +98,54 @@ function HealthCell({ c }: { c: ClientPortfolioItem }) {
   );
 }
 
+// (i) du mode de facturation de la plateforme (demande d'Arthur du
+// 2026-12-22) : visible au survol de la ligne, comme celui de Health. Il
+// reprend le détail du survol natif, qui n'est alors plus posé sur la cellule
+// (sinon deux bulles se superposent).
+function BillingTip({ mode, detail, company }: { mode: BillingMode; detail?: string; company: string }) {
+  return (
+    <InfoTip label={`Billing method of ${company}`} size={13} width={300}>
+      <div style={{ fontWeight: 600, color: COLORS.ink0, marginBottom: 4 }}>Billing: {mode.label}</div>
+      <div>{mode.explain}</div>
+      {detail ? <div style={{ marginTop: 6, color: COLORS.ink2 }}>{detail}</div> : null}
+    </InfoTip>
+  );
+}
+
 function CreditsCell({ c }: { c: ClientPortfolioItem }) {
   const p = c.pace;
   // Jamais un "No data" muet : la raison, ou l'utilisé quand le total manque.
   if (!p) return c.platform_linked === false ? <TwoLines main="Not linked" muted title="Link the platform account in the Usage tab" /> : <TwoLines main="No data" muted title="No platform usage for this account" />;
+  if (p.used_pct === null && p.ai_only) return <TwoLines main="AI only" muted title="Credits only exist for human coaching on the platform" />;
+  const mode = billingMode(p.billing);
+  const unit = billingUnit(mode);
+  // Valeur + (i) quand la plateforme donne un mode ; sinon le survol natif.
+  const cellOf = (main: string, detail: string | undefined, opts: { sub?: string | null; muted?: boolean } = {}) =>
+    mode ? (
+      <TwoLines
+        main={
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {main}
+            <BillingTip mode={mode} detail={detail} company={c.company_name} />
+          </span>
+        }
+        sub={opts.sub}
+        muted={opts.muted}
+      />
+    ) : (
+      <TwoLines main={main} sub={opts.sub} muted={opts.muted} title={detail} />
+    );
   if (p.used_pct === null) {
-    if (p.ai_only) return <TwoLines main="AI only" muted title="Credits only exist for human coaching on the platform" />;
-    if (p.used) return <TwoLines main={`${p.used} used`} sub="No total" title="Billed on use: the platform gives what was used, not what was purchased, so no percentage nor pace" />;
-    return <TwoLines main="No credits" muted title="No credits purchased nor used on the platform account" />;
+    if (p.used) return cellOf(`${p.used} used`, "The platform gives what was used, not what was purchased, so no percentage nor pace.", { sub: "No total" });
+    return cellOf(`No ${unit}`, `No ${unit} purchased nor used on the platform account.`, { muted: true });
   }
   const used = Math.round(p.used_pct);
-  if (p.pace === null || p.elapsed_pct === null) return <TwoLines main={`${used}%`} sub={p.elapsed_pct === null ? "No end date" : null} title={p.note ?? undefined} />;
+  if (p.pace === null || p.elapsed_pct === null) return cellOf(`${used}%`, p.note ?? undefined, { sub: p.elapsed_pct === null ? "No end date" : null });
   const gap = Math.round(p.used_pct - p.elapsed_pct);
   const onPace = gap === 0 || (p.pace >= 0.95 && p.pace <= 1.05);
-  return (
-    <TwoLines
-      main={`${used}%`}
-      sub={onPace ? "On pace" : `${Math.abs(gap)} pts ${gap > 0 ? "ahead" : "behind"}`}
-      title={`${used}% of credits used, ${Math.round(p.elapsed_pct)}% of the contract elapsed (pace ${p.pace.toFixed(2)})`}
-    />
-  );
+  return cellOf(`${used}%`, `${used}% of ${unit} used, ${Math.round(p.elapsed_pct)}% of the contract elapsed (pace ${p.pace.toFixed(2)}).`, {
+    sub: onPace ? "On pace" : `${Math.abs(gap)} pts ${gap > 0 ? "ahead" : "behind"}`,
+  });
 }
 
 function BilledCell({ c, onLink }: { c: ClientPortfolioItem; onLink: () => void }) {

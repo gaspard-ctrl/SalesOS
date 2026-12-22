@@ -3,11 +3,12 @@
 import { COLORS } from "@/app/clients/_components/theme";
 import type { ClientAdoption } from "@/lib/clients/adoption-types";
 import type { CoachingType, UsageCounts } from "@/lib/platform/normalize";
+import { billingMode, billingUnit } from "@/lib/platform/billing";
 import { fmtYmd, type PeriodKey } from "@/lib/platform/windows";
 import { InfoTip } from "../../info-tip";
 import { PotentialTip } from "../../score-explain";
 import { Card } from "../../ui";
-import { Head, Kpi, Line, STEP_COLORS, cameBack, consumptionColor, fmtN, fmtP, onboardingOf, rate, ratingColor, ratings, startColor, notJudged } from "./shared";
+import { Head, Kpi, Line, STEP_COLORS, cameBack, completedOf, consumptionColor, fmtN, fmtP, onboardingOf, rate, ratingColor, ratings, startColor, notJudged } from "./shared";
 
 // Blocs de la vue d'ensemble de l'onglet Usage (maquette du 2026-12-21) : KPI,
 // Users, Contract, Satisfaction, Potential. La période n'agit que sur les KPI
@@ -25,13 +26,14 @@ export function missingPeriod(period: PeriodKey): string {
   return period === "contract" ? "No contract start date: this period is not available." : "Not collected yet for this period.";
 }
 
-function creditsKpi(a: ClientAdoption): { value: string; sub: string } | null {
+function creditsKpi(a: ClientAdoption): { label: string; value: string; sub: string } | null {
   const c = a.consumption;
   if (!a.types.human || !c || (c.credits_used === null && !c.credits_total)) return null;
+  const label = `${billingUnit(billingMode(c.subscription_method), true)} used`;
   if (c.credits_total && c.used_pct !== null) {
-    return { value: fmtP(c.used_pct), sub: c.elapsed_pct !== null ? `${fmtP(c.elapsed_pct)} of the contract elapsed` : `${fmtN(c.credits_used)} of ${fmtN(c.credits_total)}, no ${c.contract_end ? "start" : "end"} date` };
+    return { label, value: fmtP(c.used_pct), sub: c.elapsed_pct !== null ? `${fmtP(c.elapsed_pct)} of the contract elapsed` : `${fmtN(c.credits_used)} of ${fmtN(c.credits_total)}, no ${c.contract_end ? "start" : "end"} date` };
   }
-  return { value: fmtN(c.credits_used), sub: "Billed on use, no total" };
+  return { label, value: fmtN(c.credits_used), sub: "Billed on use, no total" };
 }
 
 export function KpiCard({ adoption, type, period, onSeeAll }: { adoption: ClientAdoption; type: CoachingType; period: PeriodKey; onSeeAll: () => void }) {
@@ -57,16 +59,16 @@ export function KpiCard({ adoption, type, period, onSeeAll }: { adoption: Client
         <Kpi label="First session after" value={u?.avg_days_to_first != null ? `${Math.round(u.avg_days_to_first)} days` : "-"} sub="on average" />
         <Kpi label="Sessions per user" value={u?.avg_sessions_per_started?.toFixed(1) ?? "-"} sub="among users who started" />
         <Kpi label={type === "human" ? "Session rating" : "AI rating"} value={r?.avg != null ? `${r.avg.toFixed(1)} / 5` : "-"} sub={r?.count ? ratings(r.count) : "No rating"} color={ratingColor(adoption, r, type)} />
-        {credits && <Kpi label="Credits used" value={credits.value} sub={credits.sub} color={consumptionColor(adoption)} />}
+        {credits && <Kpi label={credits.label} value={credits.value} sub={credits.sub} color={consumptionColor(adoption)} />}
       </div>
     </Card>
   );
 }
 
-function FunnelRow({ label, n, of, color }: { label: string; n: number; of: number; color: string }) {
+function FunnelRow({ label, n, of, color, title }: { label: string; n: number; of: number; color: string; title?: string }) {
   const p = rate(n, of);
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "88px minmax(0, 1fr) 92px", gap: 12, alignItems: "center", fontSize: 13 }}>
+    <div title={title} style={{ display: "grid", gridTemplateColumns: "88px minmax(0, 1fr) 92px", gap: 12, alignItems: "center", fontSize: 13 }}>
       <span style={{ color: COLORS.ink0 }}>{label}</span>
       <div style={{ height: 20, borderRadius: 6, background: COLORS.bgSoft, overflow: "hidden" }}>
         <div style={{ height: 20, borderRadius: 6, width: `${Math.min(100, p ?? 0)}%`, background: color }} />
@@ -91,6 +93,8 @@ function newUsersText(adoption: ClientAdoption, type: CoachingType): { who: stri
 export function UsersCard({ adoption, type, period }: { adoption: ClientAdoption; type: CoachingType; period: PeriodKey }) {
   const u: UsageCounts | null = adoption.usage[type]?.[period]?.usage ?? null;
   const onb = onboardingOf(u);
+  // Statuts plateforme : ne suivent la cohorte qu'en All time (cf. completedOf).
+  const done = period === "all" ? completedOf(u) : null;
   const fresh = newUsersText(adoption, type);
   return (
     <Card padding="16px 20px 18px">
@@ -105,6 +109,15 @@ export function UsersCard({ adoption, type, period }: { adoption: ClientAdoption
           {onb && <FunnelRow label="Onboarded" n={onb.completed} of={u.enrolled} color={STEP_COLORS[1]} />}
           <FunnelRow label="Started" n={u.started} of={u.enrolled} color={STEP_COLORS[3]} />
           <FunnelRow label="Came back" n={cameBack(u)} of={u.enrolled} color={STEP_COLORS[4]} />
+          {done && (
+            <FunnelRow
+              label="Completed"
+              n={done.completed}
+              of={done.of}
+              color={STEP_COLORS[5]}
+              title={`Coaching completed on the platform. ${fmtN(done.ongoing)} still ongoing, ${fmtN(done.paused)} paused.`}
+            />
+          )}
         </div>
       )}
       {fresh && (
@@ -137,18 +150,35 @@ export function ContractCard({ adoption, hubspotUrl }: { adoption: ClientAdoptio
   const human = adoption.types.human;
   const alertColor = consumptionColor(adoption);
   const date = (d: string | null) => fmtYmd(d, adoption.today);
+  // Mode de facturation de la plateforme (licence, crédits, à l'usage) : seul
+  // un compte humain en a un (null en AI).
+  const mode = human ? billingMode(c?.subscription_method) : null;
+  const unit = billingUnit(mode);
   const text: string[] = [];
-  if (human && c && !c.credits_total) text.push(c.credits_used ? `${fmtN(c.credits_used)} credits used. This account is billed on use, so there is no total to compare with.` : "No credits purchased or used on the platform.");
+  if (human && c && !c.credits_total) text.push(c.credits_used ? `${fmtN(c.credits_used)} ${unit} used. ${mode && !mode.capped ? mode.explain : "The platform gives no purchased total, so there is nothing to compare with."}` : `No ${unit} purchased or used on the platform.`);
   if (!human) text.push("AI account: the platform has no credits to track.");
-  if (c?.projected_pct != null && c.pace !== null) text.push(`At this pace, ${fmtP(c.projected_pct)} of the credits will be used by the end of the contract.`);
+  if (c?.projected_pct != null && c.pace !== null) text.push(`At this pace, ${fmtP(c.projected_pct)} of the ${unit} will be used by the end of the contract.`);
   if (c?.contract_end && c.elapsed_pct === null) text.push(`The contract ends ${date(c.contract_end)}.`);
   if (c?.dates_disagree) text.push("HubSpot and the platform disagree on the end date.");
   return (
     <Card padding="16px 20px 18px">
-      <Head title="Contract" note="Current" />
+      <Head
+        title="Contract"
+        note="Current"
+        right={
+          mode && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: COLORS.ink2 }}>
+              Billing <b style={{ color: COLORS.ink0, fontWeight: 600 }}>{mode.label}</b>
+              <InfoTip label="Billing method" size={13}>
+                {mode.explain} Billing method set on the Coachello platform.
+              </InfoTip>
+            </span>
+          )
+        }
+      />
       <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
         {human && c?.credits_total && c.used_pct !== null ? (
-          <ContractBar label="Credits used" sub={`${fmtN(c.credits_used)} of ${fmtN(c.credits_total)}`} pct={c.used_pct} color={alertColor === COLORS.ink0 ? (c.pace !== null ? COLORS.ok : COLORS.ink3) : alertColor} />
+          <ContractBar label={`${billingUnit(mode, true)} used`} sub={`${fmtN(c.credits_used)} of ${fmtN(c.credits_total)}`} pct={c.used_pct} color={alertColor === COLORS.ink0 ? (c.pace !== null ? COLORS.ok : COLORS.ink3) : alertColor} />
         ) : null}
         {c?.elapsed_pct != null && <ContractBar label="Contract elapsed" sub={`${date(c.contract_start)} to ${date(c.contract_end)}`} pct={c.elapsed_pct} color={COLORS.ink3} />}
         {text.length > 0 && <div style={{ fontSize: 13, color: COLORS.ink1, lineHeight: 1.5 }}>{text.join(" ")}</div>}

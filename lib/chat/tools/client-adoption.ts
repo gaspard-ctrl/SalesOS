@@ -17,9 +17,10 @@ import { SEVERITY_LABEL, bySeverity, isSnoozed, type ClientAdoption, type Client
 import { relationshipOf } from "@/lib/clients/health";
 import { accountPrograms, resolveProgramLinks, isActiveProgram, stoppedAfterOne } from "@/lib/clients/platform-programs";
 import type { ClientProgram, Health } from "@/lib/clients/types";
+import { billingMode } from "@/lib/platform/billing";
 import { adoptionVisible, loadAdoptionMode } from "@/lib/platform/mode";
 import { DEFAULT_PERIOD, isPeriodKey, parisToday, windowLabel, type PeriodKey } from "@/lib/platform/windows";
-import type { CoachingType, UsageCounts } from "@/lib/platform/normalize";
+import { completedOf, type CoachingType, type UsageCounts } from "@/lib/platform/normalize";
 import type { ToolModule } from "./types";
 import { viewer } from "./viewer";
 import { loadPortfolio } from "@/lib/clients/portfolio-load";
@@ -51,7 +52,9 @@ function slimTheme(t: ThemeScore) {
   return { score: t.score, not_scored_because: t.skipped ?? null, measures_available: t.coverage ?? null, components: t.components.map(slimComponent) };
 }
 
-function slimUsage(u: UsageCounts | null | undefined) {
+// allTime = false : fenêtre d30 / d90 / contract, où les statuts plateforme
+// ne suivent pas la cohorte d'inscription (cf. completedOf) : non rendus.
+function slimUsage(u: UsageCounts | null | undefined, allTime = true) {
   if (!u) return null;
   return {
     enrolled: u.enrolled,
@@ -66,18 +69,27 @@ function slimUsage(u: UsageCounts | null | undefined) {
     avg_days_to_first_session: u.avg_days_to_first,
     avg_sessions_per_started_user: u.avg_sessions_per_started,
     sessions_held_estimated: u.avg_sessions_per_started !== null ? Math.round(u.started * u.avg_sessions_per_started) : null,
-    coaching_status: { ongoing: u.status.ongoing, completed: u.status.completed, paused: u.status.paused },
-    credits: u.credits.total ? u.credits : null,
+    coaching_status: allTime ? coachingStatus(u) : undefined,
+    // Facturé à l'usage (license_used, post_billing) : pas de total mais un
+    // utilisé, à garder (avant : coupé dès que le total manquait).
+    credits: u.credits.total || u.credits.used ? u.credits : null,
     subscription_method: u.subscription_method,
+    billing: billingMode(u.subscription_method),
     active_30d: u.active_30d,
     last_session_at: u.last_session_at,
     sessions: u.sessions.allocated !== null || u.sessions.completed !== null ? u.sessions : null,
   };
 }
 
+/** Statuts du parcours (All time) : Completed = coaching terminé, taux sur la population des statuts. */
+function coachingStatus(u: UsageCounts) {
+  const d = completedOf(u);
+  return d ? { completed: d.completed, completed_pct: Math.round((d.completed / d.of) * 1000) / 10, ongoing: d.ongoing, paused: d.paused, users_with_a_status: d.of } : null;
+}
+
 function periodBlock(a: ClientAdoption, type: CoachingType, period: PeriodKey) {
   const w = a.usage[type]?.[period];
-  return w ? { window: windowLabel(w.window, a.today), fetched_at: w.fetched_at, ...slimUsage(w.usage) } : null;
+  return w ? { window: windowLabel(w.window, a.today), fetched_at: w.fetched_at, ...slimUsage(w.usage, period === "all") } : null;
 }
 
 function healthBlock(h: Health | null) {
@@ -151,6 +163,7 @@ function detail(a: ClientAdoption, health: Health | null, alerts: ClientAlertRow
       started: p.usage?.started ?? null,
       avg_days_to_first_session: p.usage?.avg_days_to_first ?? null,
       avg_sessions_per_started_user: p.usage?.avg_sessions_per_started ?? null,
+      coaching_status: p.usage ? coachingStatus(p.usage) : null,
     })),
     freshness: a.freshness,
     data_gaps: a.data_gaps.length ? a.data_gaps : undefined,
@@ -186,7 +199,7 @@ const defs: Anthropic.Tool[] = [
   {
     name: "get_client_adoption",
     description:
-      "Usage de la PLATEFORME Coachello par un client, tel que l'onglet Usage de sa fiche CoachelloHQ : inscrits, onboarding ouvert et terminé, démarrés, délai avant 1re session, arrêts après 1 session, sessions par user, crédits et rythme de consommation du contrat (projection à la fin), notes des sessions / plateforme / AI (et coachs Coachello vs coachs du client), programmes de la PLATEFORME avec leurs inscrits, leur santé (program_health = 50 % relation du compte + 50 % usage du programme) et le programme des échanges qui leur correspond (ceux des échanges, avec statut, objectif et risque, sont dans get_client, section program_scope). Rend aussi les scores : Activation, Retention et Usage (= moyenne des deux), Satisfaction, chacun avec ses mesures, sa fenêtre et sa règle, le health composé (40 % Relationship + 40 % Usage + 20 % Satisfaction), les ALERTES ouvertes (To handle = à traiter, To watch = à surveiller) avec quoi faire et leur snooze, toutes les vérifications avec leurs seuils (all_checks), et le score Potentiel, hors health, en beta (sur 100 : consommation en avance ou, si les crédits ne sont pas comparables, nouveaux inscrits sur 90 jours, 30 ; expansion évoquée par le CLIENT dans ses meetings et emails des 90 derniers jours, lue par IA avec un extrait mot pour mot vérifié, 25 ; inscrits vs effectif, 25 ; ton du client dans ces échanges, 10 ; notes des sessions, 10 ; measured_points = points réellement mesurés, un score sur peu de points est fragile ; pas de score sans mesure de la demande). " +
+      "Usage de la PLATEFORME Coachello par un client, tel que l'onglet Usage de sa fiche CoachelloHQ : inscrits, onboarding ouvert et terminé, démarrés, délai avant 1re session, arrêts après 1 session, sessions par user, coaching TERMINÉ (coaching_status.completed = statut Completed de la plateforme, avec ongoing et paused ; taux sur la population des statuts ; rendu seulement en period all et par programme, car sur une période les statuts ne suivent pas la cohorte), crédits et rythme de consommation du contrat (projection à la fin), mode de facturation de la plateforme (champ 'billing' : License = licences achetées d'avance, License used et Post billing = facturé à l'usage sans total ni plafond, Credit et Credit lock = pack de crédits, Mixed = plusieurs comptes plateforme ; null en AI seul), notes des sessions / plateforme / AI (et coachs Coachello vs coachs du client), programmes de la PLATEFORME avec leurs inscrits, leur santé (program_health = 50 % relation du compte + 50 % usage du programme) et le programme des échanges qui leur correspond (ceux des échanges, avec statut, objectif et risque, sont dans get_client, section program_scope). Rend aussi les scores : Activation, Retention et Usage (= moyenne des deux), Satisfaction, chacun avec ses mesures, sa fenêtre et sa règle, le health composé (40 % Relationship + 40 % Usage + 20 % Satisfaction), les ALERTES ouvertes (To handle = à traiter, To watch = à surveiller) avec quoi faire et leur snooze, toutes les vérifications avec leurs seuils (all_checks), et le score Potentiel, hors health, en beta (sur 100 : consommation en avance ou, si les crédits ne sont pas comparables, nouveaux inscrits sur 90 jours, 30 ; expansion évoquée par le CLIENT dans ses meetings et emails des 90 derniers jours, lue par IA avec un extrait mot pour mot vérifié, 25 ; inscrits vs effectif, 25 ; ton du client dans ces échanges, 10 ; notes des sessions, 10 ; measured_points = points réellement mesurés, un score sur peu de points est fragile ; pas de score sans mesure de la demande). " +
       "Passe 'query' (nom de société, matching flou) ou 'client_id'. 'period' choisit la fenêtre des chiffres d'usage et des notes : d30 (30 derniers jours), d90, contract (depuis le début du contrat), all (défaut, comme l'écran). ATTENTION : sur d30 / d90 / contract, les inscrits sont ceux INSCRITS dans la période (cohorte), pas une activité récente. " +
       "'portfolio: true' (admins) : tous les clients reliés à la plateforme, triés par le score de priorité de /clients (même calcul que get_portfolio_priorities), avec leurs scores et alertes. " +
       "Un client non relié à la plateforme n'a pas d'usage : ce n'est pas une absence d'usage, dis-le. " +

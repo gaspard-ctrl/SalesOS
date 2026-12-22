@@ -8,6 +8,7 @@ import { DEFAULT_PERIOD, PERIODS, fmtYmd, windowLabel, type PeriodKey } from "@/
 import { InfoTip } from "./info-tip";
 import { UsageTip, scoreColor } from "./score-explain";
 import { Card, CardHeader } from "./ui";
+import { billingMode, billingUnit } from "@/lib/platform/billing";
 
 // Carte Usage de Key insights (maquette "Validated v2") : l'essentiel de
 // l'usage plateforme sur la période choisie, la consommation du contrat, et le
@@ -76,7 +77,7 @@ export function UsageCard({ adoption, onOpen }: { adoption: ClientAdoption; onOp
       {used !== null && pt === "human" && (
         <div style={{ marginTop: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-            <span style={{ color: COLORS.ink1 }}>Credits used {Math.round(used)}%</span>
+            <span style={{ color: COLORS.ink1 }}>{billingUnit(billingMode(c?.subscription_method), true)} used {Math.round(used)}%</span>
             {elapsed !== null && <span style={{ color: COLORS.ink3 }}>Contract elapsed {Math.round(elapsed)}%</span>}
           </div>
           <div style={{ position: "relative", height: 8, background: COLORS.sand, borderRadius: 99, marginTop: 5 }}>

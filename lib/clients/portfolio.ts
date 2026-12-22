@@ -114,7 +114,8 @@ export type ClientPortfolioItem = {
   session_rating: { avg: number; count: number } | null;
   // Rythme de consommation du contrat (colonne Consumption pace de la maquette A1).
   // used : crédits ou licences utilisés, connu même sans total acheté.
-  pace: { pace: number | null; used_pct: number | null; elapsed_pct: number | null; used: number | null; ai_only: boolean; note: string | null } | null;
+  // billing = subscription_method de la plateforme (license, credit...), le (i) de la colonne.
+  pace: { pace: number | null; used_pct: number | null; elapsed_pct: number | null; used: number | null; ai_only: boolean; note: string | null; billing: string | null } | null;
   // Alertes d'usage ouvertes et non mises en pause, par type (tuiles Low
   // activation, Under-consuming, Upsell signal).
   alert_kinds: string[] | null;
@@ -296,6 +297,7 @@ export function toPortfolioItem(
           used: cons.credits_used,
           ai_only: row.adoption_primary === "ai",
           note: cons.note ?? null,
+          billing: cons.subscription_method ?? null,
         }
       : null,
     session_rating: usage && rating && rating.avg !== null && rating.count > 0 ? { avg: rating.avg, count: rating.count } : null,
