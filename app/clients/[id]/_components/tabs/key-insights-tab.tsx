@@ -7,6 +7,7 @@ import { NextActionsCard } from "../next-actions-card";
 import { CompanyNewsCard, WatchPoints } from "../side-cards";
 import { KeyDatesCard } from "../key-dates-card";
 import { UsageCard } from "../usage-card";
+import { PotentialCard } from "../potential-card";
 import { useClientAdoption } from "../adoption-client";
 
 // Onglet Key insights : la lecture en un coup d'œil, l'actionnable en haut
@@ -17,8 +18,8 @@ import { useClientAdoption } from "../adoption-client";
 //     (hauteur naturelle) puis Key dates juste dessous.
 // Plus de What's new ici (doublon avec Knowledge > Recent activity).
 // Usage plateforme visible (réglage platform_adoption) : piliers dans la carte
-// santé, alertes d'usage dans les Watch points, carte Usage en tête de la
-// colonne de droite.
+// santé, alertes d'usage dans les Watch points, cartes Usage puis Potential en
+// tête de la colonne de droite.
 
 export type ClientTabKey = "insights" | "knowledge" | "usage" | "todo" | "hubspot";
 
@@ -60,6 +61,7 @@ export function KeyInsightsTab({
         </div>
         <div className="ch-col" style={{ gap: 20 }}>
           {adoption && <UsageCard adoption={adoption} onOpen={() => goTo("usage")} />}
+          {adoption && <PotentialCard potential={adoption.potential} onOpen={() => goTo("usage")} />}
           <BillingCard
             billing={client.billing}
             refreshedAt={client.billing_refreshed_at}

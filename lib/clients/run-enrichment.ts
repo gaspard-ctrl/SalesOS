@@ -23,6 +23,7 @@ import { composeHealth } from "./health-compose";
 import type { ClientAdoption } from "./adoption-types";
 import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
+import { refreshPotential } from "@/lib/platform/sync";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
 import { notifyOwnerOfEnrichedClient } from "./notify-owner";
@@ -416,6 +417,8 @@ export async function runClientEnrichment(
       // pour basculer en "error" avec le message visible sur la fiche.
       throw new Error(`final update failed: ${updateErr.message}`);
     }
+    // Potentiel : ton et expansion relus, le score suit (usage stocké, sans appel).
+    await refreshPotential(clientId).catch((e) => console.warn(`[clients/enrich/${clientId}] potential failed:`, e instanceof Error ? e.message : e));
     // Rattrapage si l'import n'a pas trouvé de logo (best-effort, une seule fois).
     await ensureClientLogo(clientId);
 

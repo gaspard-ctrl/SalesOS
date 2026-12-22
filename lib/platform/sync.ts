@@ -23,7 +23,7 @@
 // journal dans lib/platform/api.ts.
 
 import { db } from "@/lib/db";
-import { computeAdoption, keepScores } from "@/lib/clients/adoption";
+import { computeAdoption, keepScores, potentialOf, relationOf } from "@/lib/clients/adoption";
 import { loadAdoptionHubspot } from "@/lib/clients/adoption-hubspot";
 import type { AdoptionHubspot, AdoptionMode, ClientAdoption, Criterion } from "@/lib/clients/adoption-types";
 import { composeHealth, previousScoreOf } from "@/lib/clients/health-compose";
@@ -601,6 +601,7 @@ export async function recomputeClient(
       phase: client.health?.phase?.key ?? null,
       contractEndField: client.fields_json?.planning?.fin_contrat_le ?? null,
       hubspot: opts.hubspot !== undefined ? opts.hubspot : client.adoption?.hubspot ?? null,
+      relation: relationOf(client.health),
     });
     if (opts.figuresOnly) adoption = keepScores(adoption, client.adoption);
   }
@@ -613,6 +614,23 @@ export async function recomputeClient(
   const { error } = await db.from("clients").update(update).eq("id", clientId);
   if (error) throw new Error(`clients update failed: ${error.message}`);
   return adoption;
+}
+
+/**
+ * Potentiel recalculé après le refresh d'une fiche : le ton et l'expansion
+ * viennent d'être relus, le score suit sans attendre la nuit. Usage relu juste
+ * avant l'écriture (le lot du lundi peut tourner en même temps), aucun appel
+ * plateforme ni IA. Rien n'est écrit si le potentiel ne change pas.
+ */
+export async function refreshPotential(clientId: string): Promise<void> {
+  const { data, error } = await db.from("clients").select("adoption, health").eq("id", clientId).maybeSingle();
+  if (error) throw new Error(`clients read failed: ${error.message}`);
+  const row = data as { adoption: ClientAdoption | null; health: Health | null } | null;
+  if (!row?.adoption) return;
+  const potential = potentialOf(row.adoption, relationOf(row.health));
+  if (JSON.stringify(potential) === JSON.stringify(row.adoption.potential)) return;
+  const { error: e } = await db.from("clients").update({ adoption: { ...row.adoption, potential } }).eq("id", clientId);
+  if (e) throw new Error(`clients update failed: ${e.message}`);
 }
 
 /** Recalcule tous les clients reliés (et ceux qui ne le sont plus mais gardent un usage). */

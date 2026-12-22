@@ -14,7 +14,8 @@ import {
   type ExchangeFacts,
 } from "./exchanges";
 import { TONE_BANDS, driverWithoutDays, meetingLink } from "./health";
-import type { Health, HealthTone } from "./types";
+import type { Health, HealthTone, ToneExpansion } from "./types";
+import { proveInExchanges } from "@/lib/deals/loss-analysis";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "../models/compat";
 
@@ -32,10 +33,13 @@ import { withForcedTool } from "../models/compat";
 // jamais fausse.
 //
 // Sonnet pour la phrase (Haiku confondait la date d'un email et celle des faits
-// qu'il raconte ; environ 1 centime par fiche), Haiku pour classer le ton.
+// qu'il raconte ; environ 1 centime par fiche) et pour le ton et l'expansion.
 
 const HEALTH_SUMMARY_MODEL = "claude-sonnet-5-5";
-const TONE_MODEL = "claude-haiku-4-5-20251001";
+// Sonnet depuis le 2026-12-22 (demande d'Arthur) : Haiku classait mal
+// l'expansion (conditionnel pris pour une demande, ajout d'un coach, usage du
+// périmètre actuel) et changeait d'avis d'un passage à l'autre.
+const TONE_MODEL = "claude-sonnet-5-5";
 const SUMMARY_EXCHANGES = 10;
 const SUMMARY_MAX_WORDS = 60;
 const DAY = 24 * 60 * 60 * 1000;
@@ -206,6 +210,9 @@ ${NO_EM_DASH_RULE}`;
 // classe le ton du client : positive / neutral / negative, avec une note sur
 // 100 dans la bande du label et une phrase de justification affichée dans le
 // détail du score.
+// Le même appel relève les passages d'expansion (2026-12-22, signal du
+// Potentiel, pas du health) ; le code ne garde que ceux du client, d'un vrai
+// type d'expansion, retrouvés mot pour mot (relance une fois, sinon non noté).
 // null = aucun échange récent à lire (pas une erreur). Throw = échec : l'appelant
 // passe toneError, le ton n'est pas noté et la carte le signale.
 
@@ -217,7 +224,7 @@ const NOREPLY = /no-?reply|notifications?@|mailer-daemon|postmaster/i;
 
 const TONE_TOOL = {
   name: "meeting_tone",
-  description: "Classe le ton du client dans les derniers meetings.",
+  description: "Classe le ton du client dans les derniers échanges, et relève les passages d'expansion.",
   input_schema: {
     type: "object" as const,
     properties: {
@@ -237,10 +244,71 @@ const TONE_TOOL = {
         description:
           "UNE phrase en anglais (max 30 mots) qui cite le signal concret le plus parlant (ce que le client a dit ou fait). Pas de guillemets.",
       },
+      expansion: {
+        type: "array",
+        maxItems: 3,
+        description:
+          "Passages où il est question d'ÉTENDRE ce que le client achète à Coachello (3 au plus, les plus forts d'abord). Liste vide si rien. N'y mets PAS l'usage ou l'adoption du périmètre actuel, un renouvellement à l'identique, l'ajout d'un coach, ni une question de Coachello restée sans réponse.",
+        items: {
+          type: "object",
+          properties: {
+            quote: {
+              type: "string",
+              description: "Le passage recopié MOT POUR MOT dans sa langue d'origine (8 à 25 mots, sans reformuler ni traduire ; coupe avec ... si besoin).",
+            },
+            speaker: { type: "string", enum: ["client", "coachello", "unclear"], description: "Qui prononce ou écrit ce passage." },
+            kind: {
+              type: "string",
+              enum: ["more_seats", "new_population", "new_program", "proposal_request", "not_expansion"],
+              description:
+                "more_seats : plus de licences, places ou crédits pour des coachés. new_population : faire venir une population, équipe, direction, BU, entité, filiale ou un pays qui n'utilise pas encore le programme (même si le contrat actuel le permet, ex. le sponsor veut présenter Coachello aux DRH des autres BU pour les enrôler). new_program : une nouvelle cohorte, édition ou un nouveau type de programme au-delà de ce qui tourne. proposal_request : demande de proposition ou de devis pour un périmètre plus large. not_expansion : tout le reste, notamment relancer les coachés déjà inscrits ou prévus pour qu'ils utilisent leurs sessions (\"100% use\"), ce qui est déjà acheté ou lancé, un renouvellement à l'identique ou sa durée, ajouter un coach (même interne), un webinar ou une session d'onboarding, la logistique.",
+            },
+            firm: {
+              type: "boolean",
+              description:
+                "true : demande, décision ou recommandation chiffrée du client, sans conditionnel (\"we go with 100 licenses\", \"pouvez-vous nous faire une proposition pour les managers\"). false : piste au conditionnel, lointaine ou vague (\"peut-être\", \"on pourrait\", \"tout est possible\", \"d'autres besoins l'an prochain\"), ou simple intérêt.",
+            },
+            summary: { type: "string", description: "UNE phrase en anglais (max 20 mots) : ce qui serait étendu, et à qui." },
+          },
+          required: ["quote", "speaker", "kind", "firm", "summary"],
+        },
+      },
     },
-    required: ["label", "score", "reason"],
+    required: ["label", "score", "reason", "expansion"],
   },
 };
+
+type ToneSource = { kind: "meeting" | "email"; date: string | null; title: string | null; url: string | null; text: string };
+
+const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+const EXPANSION_KINDS = new Set(["more_seats", "new_population", "new_program", "proposal_request"]);
+// Un passage au conditionnel n'est jamais une demande ferme, quoi qu'en dise l'IA.
+const CONDITIONAL = /\b(peut-?[eê]tre|pourr(?:ait|aient|ions|iez|a|ons)|on verra|[ée]ventuellement|potentiellement|si besoin|maybe|might|could|would|possibly|potentially|perhaps|if needed)\b/i;
+const isFirm = (x: Record<string, unknown>) => x.firm === true && !CONDITIONAL.test(str(x.quote));
+
+/**
+ * Expansion lue par l'IA, décidée en code : seuls comptent les passages dits par
+ * le client, d'un type d'expansion, et retrouvés mot pour mot dans un échange
+ * lu. explicit si l'un est ferme, hint sinon. "unproven" : un passage retenu
+ * par l'IA est introuvable tel quel (l'appelant la relance une fois).
+ */
+function readExpansion(input: Record<string, unknown> | null, sources: ToneSource[]): ToneExpansion | "unproven" {
+  const raw = Array.isArray(input?.expansion) ? (input.expansion as Array<Record<string, unknown>>) : [];
+  const candidates = raw.filter((x) => x && x.speaker === "client" && EXPANSION_KINDS.has(str(x.kind)));
+  const proven = candidates
+    .map((x) => ({ x, src: sources.find((s) => proveInExchanges(str(x.quote), s.text)) }))
+    .filter((r): r is { x: Record<string, unknown>; src: ToneSource } => !!r.src);
+  if (candidates.length > 0 && proven.length === 0) return "unproven";
+  const best = proven.find((r) => isFirm(r.x)) ?? proven[0];
+  if (!best) return { level: "none", summary: null, quote: null, source: null };
+  return {
+    level: isFirm(best.x) ? "explicit" : "hint",
+    summary: stripEmDashes(str(best.x.summary)) || null,
+    quote: str(best.x.quote),
+    source: { kind: best.src.kind, date: best.src.date, title: best.src.title, url: best.src.url },
+  };
+}
 
 // `previous` (refresh) : jugement stocké, rendu tel quel, sans appel IA, quand
 // tous les échanges à lire l'ont déjà été.
@@ -276,66 +344,107 @@ export async function judgeRecentTone(
     .slice(0, TONE_MAX_EMAILS)
     .map((r) => r.e);
   if (recent.length === 0 && emails.length === 0) return null;
-  // Un jugement sans note date d'avant la note sur 100 : refait une fois.
+  // Tout est déjà lu : le jugement stocké reste. Sans note (d'avant la note sur
+  // 100) il est refait ; sans expansion (d'avant le 2026-12-22), seule
+  // l'expansion est relue et le ton garde sa valeur (le health ne bouge pas).
+  let keepTone: HealthTone | null = null;
   if (previous && typeof previous.score === "number") {
     const readMeetings = new Set(previous.meetings.map((m) => m.recording_id));
     const readEmails = new Set((previous.emails ?? []).map((e) => emailKey(e.date, e.subject)));
-    if (recent.every((m) => readMeetings.has(m.recording_id)) && emails.every((e) => readEmails.has(emailKey(e.date, e.title)))) return previous;
+    if (recent.every((m) => readMeetings.has(m.recording_id)) && emails.every((e) => readEmails.has(emailKey(e.date, e.title)))) {
+      if (previous.expansion !== undefined) return previous;
+      keepTone = previous;
+    }
   }
   if (!process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY missing");
 
   const model = await getModelPreference("clients", TONE_MODEL);
-  const block = recent
-    .map((m) => {
-      const date = m.meeting_started_at?.slice(0, 10) ?? "?";
-      const body = m.meeting_recap_summary
-        ? m.meeting_recap_summary.slice(0, 1500)
-        : `(extrait de transcript) ${m.transcript_text?.slice(-4000) ?? ""}`;
-      return `### Meeting ${date} - ${m.meeting_title ?? "Meeting"}\n${body}`;
-    })
-    .join("\n\n");
-  const emailBlock = emails
-    .map((e) => `### Email du client ${e.date?.slice(0, 10) ?? "?"} - ${e.title ?? "(sans objet)"}\n${e.body.slice(0, 800)}`)
+  // Textes exacts montrés à l'IA : les passages d'expansion y sont cherchés.
+  const sources: ToneSource[] = [
+    ...recent.map((m): ToneSource => ({
+      kind: "meeting",
+      date: m.meeting_started_at,
+      title: m.meeting_title,
+      url: meetingLink(m),
+      text: m.meeting_recap_summary ? m.meeting_recap_summary.slice(0, 1500) : `(extrait de transcript) ${m.transcript_text?.slice(-4000) ?? ""}`,
+    })),
+    ...emails.map((e): ToneSource => ({ kind: "email", date: e.date, title: e.title, url: null, text: e.body.slice(0, 800) })),
+  ];
+  const material = sources
+    .map((x) =>
+      x.kind === "meeting"
+        ? `### Meeting ${x.date?.slice(0, 10) ?? "?"} - ${x.title ?? "Meeting"}\n${x.text}`
+        : `### Email du client ${x.date?.slice(0, 10) ?? "?"} - ${x.title ?? "(sans objet)"}\n${x.text}`,
+    )
     .join("\n\n");
 
   const prompt = `Tu évalues le ton d'un client Coachello (programme de coaching déjà signé) dans ses derniers échanges avec nous (meetings, puis emails qu'il nous a envoyés). Juge le CLIENT, pas l'équipe Coachello. Le plus récent compte le plus ; un meeting pèse plus qu'un email court ou purement logistique.
 
-${[block, emailBlock].filter(Boolean).join("\n\n")}
+Relève aussi les passages où il est question d'étendre ce que le client achète (expansion), avec qui parle : on ne retient que ce que dit le client.
+
+${material}
 
 ${NO_EM_DASH_RULE}`;
 
   const client = anthropicClient({ timeout: 120_000 });
-  const msg = await withAnthropicRetry(
-    () =>
-      client.messages.create(withForcedTool({
-        model,
-        max_tokens: 300,
-        messages: [{ role: "user", content: prompt }],
-        tools: [TONE_TOOL],
-      }, TONE_TOOL.name)),
-    { label: "clients/health-tone" },
-  );
-  logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_health_tone");
+  const judge = async (): Promise<HealthTone> => {
+    let rejected = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const msg = await withAnthropicRetry(
+        () =>
+          client.messages.create(withForcedTool({
+            model,
+            max_tokens: 800,
+            messages: [{ role: "user", content: prompt + rejected }],
+            tools: [TONE_TOOL],
+          }, TONE_TOOL.name)),
+        { label: "clients/health-tone" },
+      );
+      logUsage(userId, model, msg.usage.input_tokens, msg.usage.output_tokens, "clients_health_tone");
 
-  const toolBlock = msg.content.find((b) => b.type === "tool_use");
-  const input = toolBlock && "input" in toolBlock ? (toolBlock.input as { label?: unknown; score?: unknown; reason?: unknown }) : null;
-  const label = input?.label;
-  if (label !== "positive" && label !== "neutral" && label !== "negative") {
-    throw new Error("Tone judge returned no usable label");
-  }
-  const [lo, hi] = TONE_BANDS[label];
-  const raw = Number(input?.score);
-  const score = Number.isFinite(raw) ? Math.round(Math.max(lo, Math.min(hi, raw))) : null;
-  return {
-    label,
-    score,
-    reason: stripEmDashes(typeof input?.reason === "string" ? input.reason.trim() : ""),
-    emails: emails.length ? emails.map((e) => ({ date: e.date, subject: e.title })) : undefined,
-    meetings: recent.map((m) => ({
-      recording_id: m.recording_id,
-      title: m.meeting_title,
-      date: m.meeting_started_at,
-      url: meetingLink(m),
-    })),
+      const toolBlock = msg.content.find((b) => b.type === "tool_use");
+      const input = toolBlock && "input" in toolBlock ? (toolBlock.input as Record<string, unknown>) : null;
+      const read = readExpansion(input, sources);
+      if (read === "unproven" && attempt === 1) {
+        rejected = `\n\nTa réponse précédente a été refusée : les passages d'expansion que tu as cités ne figurent pas mot pour mot dans les échanges ci-dessus. Recopie-les exactement (sans traduire ni reformuler), ou laisse la liste vide.`;
+        console.warn(`[clients/health-tone] expansion quote not found, retrying: ${JSON.stringify(input?.expansion)}`);
+        continue;
+      }
+      const expansion = read === "unproven" ? null : read;
+      if (keepTone) return { ...keepTone, expansion };
+
+      const label = input?.label;
+      if (label !== "positive" && label !== "neutral" && label !== "negative") {
+        throw new Error("Tone judge returned no usable label");
+      }
+      const [lo, hi] = TONE_BANDS[label];
+      const raw = Number(input?.score);
+      const score = Number.isFinite(raw) ? Math.round(Math.max(lo, Math.min(hi, raw))) : null;
+      return {
+        label,
+        score,
+        reason: stripEmDashes(str(input?.reason)),
+        emails: emails.length ? emails.map((e) => ({ date: e.date, subject: e.title })) : undefined,
+        meetings: recent.map((m) => ({
+          recording_id: m.recording_id,
+          title: m.meeting_title,
+          date: m.meeting_started_at,
+          url: meetingLink(m),
+        })),
+        expansion,
+      };
+    }
+    throw new Error("Tone judge returned nothing");
   };
+
+  // Relecture de l'expansion seule (ancien jugement) : un échec ne doit pas
+  // retirer le ton du health. Le jugement reste tel quel, relu au prochain refresh.
+  if (keepTone) {
+    const kept = keepTone;
+    return judge().catch((e) => {
+      console.warn("[clients/health-tone] expansion read failed, tone kept:", e instanceof Error ? e.message : e);
+      return kept;
+    });
+  }
+  return judge();
 }

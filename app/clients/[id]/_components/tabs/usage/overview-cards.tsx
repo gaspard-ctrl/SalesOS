@@ -193,7 +193,14 @@ export function SatisfactionCard({ adoption, type }: { adoption: ClientAdoption;
   );
 }
 
-const SIGNAL_LABEL: Record<string, string> = { consumption: "Consumption", new_users: "New users", headcount: "Headcount", satisfaction: "Satisfaction" };
+const SIGNAL_LABEL: Record<string, string> = {
+  consumption: "Consumption",
+  new_users: "New users",
+  expansion: "Expansion raised",
+  headcount: "Headcount",
+  relationship: "Relationship",
+  satisfaction: "Session ratings",
+};
 
 export function PotentialCard({ adoption }: { adoption: ClientAdoption }) {
   const p = adoption.potential;
@@ -213,7 +220,7 @@ export function PotentialCard({ adoption }: { adoption: ClientAdoption }) {
         style={{ marginBottom: 8 }}
       />
       {signals.map((s) => (
-        <Line key={s.key} label={SIGNAL_LABEL[s.key] ?? s.label} detail={s.detail} value={s.status === "scored" ? `${s.points} / ${s.max}` : "-"} />
+        <Line key={s.key} label={SIGNAL_LABEL[s.key] ?? s.label} detail={s.note ? `${s.detail} ${s.note}` : s.detail} value={s.status === "scored" ? `${s.points} / ${s.max}` : "-"} />
       ))}
     </Card>
   );

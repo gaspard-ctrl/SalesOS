@@ -47,8 +47,8 @@ Relationship = Engagement, sans pénalité.
 Délais selon la phase du compte : Onboarding et Renewal 14 / 30 / 60 jours, Running 21 / 45 / 90.
 Une source illisible (HubSpot ou Claap en panne) neutralise les pénalités qui en dépendent.
 
-**Ton des échanges** : l'IA lit les 3 derniers meetings Claap et les 4 derniers emails envoyés par
-le client sur 90 jours, juge le client (pas notre équipe), donne un label et une note dans sa bande :
+**Ton des échanges** : l'IA (Sonnet depuis le 2026-12-22, Haiku avant) lit les 3 derniers meetings
+Claap et les 4 derniers emails envoyés par le client sur 90 jours, juge le client (pas notre équipe), donne un label et une note dans sa bande :
 positif 70 à 100, neutre 45 à 69, négatif 0 à 44. Avant le 2026-12-11, le ton valait +10 / 0 / −15
 points ; ces anciens jugements comptent 85 / 60 / 20 en attendant le prochain refresh. Exemple : un
 engagement de 65 avec un ton positif à 85 donne 0,7 × 65 + 0,3 × 85 = 71 (l'ancien calcul donnait
@@ -154,30 +154,51 @@ Avant, tout compte au-dessus de 4,5 était à 100. Seul un 5,0 parfait vaut enco
 
 ## 6. Potentiel (hors health, en beta)
 
-Affiché seulement dans l'onglet Usage de la fiche et dans la vue Map de /clients, marqué **Beta** :
-la pondération reste à valider avec les CSM. Plus de colonne dans la liste.
+Affiché dans l'onglet Usage de la fiche, dans la vue Map de /clients et, depuis le 2026-12-22, dans
+une petite carte **Potential** de Key insights (sous la carte Usage : un fait par signal, les points
+dans le (i)). Marqué **Beta** : la pondération reste à valider avec les CSM.
 
-Marge de développement du compte, de 0 à 100 : **points gagnés / points des signaux mesurables**.
-Il faut au moins 2 signaux mesurables, sinon pas de score.
+Marge de développement du compte, sur 100 : **points gagnés / points des signaux mesurables**.
+Il faut au moins 2 signaux mesurables, **dont une mesure de la demande** (consommation, nouveaux
+inscrits ou expansion évoquée), sinon pas de score. La carte dit sur combien de points le score
+repose ("Measured on 65 of 100 points").
 
 | Signal | Points |
 |---|---|
-| Consommation en avance sur le contrat | 40 si 90 % des crédits sont utilisés ou si la projection dépasse 100 % avant la fin ; 25 en avance (rythme ≥ 1,1) ; 10 au rythme (0,9 à 1,1) ; 0 en retard. Moins de 10 crédits achetés, facturé à l'usage, compte AI, ou pas de dates de contrat (sous 90 %) : remplacé par la ligne suivante |
-| Nouveaux inscrits sur 90 jours (seulement si les crédits ne sont pas comparables) | 40 à partir de +20 % des inscrits d'avant, 25 à partir de +10 %, 10 en dessous, 0 si personne. Moins de 10 inscrits avant les 90 jours : non mesuré |
-| Inscrits vs effectif (HubSpot `numberofemployees`) | 35 sous 2 % de l'effectif, 20 sous 10 %, 8 sous 30 %, 0 au-delà. Effectif inconnu ou < 50 : non mesuré |
-| Satisfaction | 15 à partir de 4,8, 9 à partir de 4,5, 0 en dessous (compte 100 % AI : 4,5 et 4,2). Même note que le pilier Satisfaction (§4). Moins de 10 avis : non mesuré |
+| **Demande** : consommation en avance sur le contrat | 30 si 90 % des crédits sont utilisés ou si la projection dépasse 100 % avant la fin ; 20 en avance (rythme ≥ 1,1) ; 8 au rythme (0,9 à 1,1) ; 0 en retard. Moins de 10 crédits achetés, facturé à l'usage, compte AI, ou pas de dates de contrat (sous 90 %) : remplacé par la ligne suivante |
+| Nouveaux inscrits sur 90 jours (seulement si les crédits ne sont pas comparables) | 30 à partir de +20 % des inscrits d'avant, 20 à partir de +10 %, 8 en dessous, 0 si personne. Moins de 10 inscrits avant les 90 jours : non mesuré |
+| **Demande** : expansion évoquée par le client | 25 si demande ferme (plus de places, nouvelle population, entité ou pays, nouveau programme, demande de proposition), 12 si piste au conditionnel ou simple intérêt, 0 si rien dans les échanges lus. Aucun échange sur 90 jours : non mesuré |
+| **Place** : inscrits vs effectif (HubSpot `numberofemployees`) | 25 sous 2 % de l'effectif, 15 sous 10 %, 6 sous 30 %, 0 au-delà. Effectif inconnu ou < 50 : non mesuré |
+| **Humeur** : relation (ton du client dans les mêmes échanges) | 10 positif, 4 neutre, 0 négatif. Même jugement que le ton du §2 |
+| **Humeur** : notes des sessions | 10 à partir de 4,8, 6 à partir de 4,5, 0 en dessous (compte 100 % AI : 4,5 et 4,2). Même note que le pilier Satisfaction (§4). Moins de 10 avis : non mesuré |
 
 Niveau : **High** à partir de 60, **Medium** de 30 à 59, **Low** sous 30.
 
 Les inscrits comparés à l'effectif sont le plus grand des deux types (human, AI), jamais leur somme.
 
-Le deal d'expansion HubSpot (25 points) a été retiré le 2026-12-21 : aucun deal ouvert sur les 37
-comptes calculés, il ne faisait que plafonner les scores à 75. La satisfaction le remplace à petit
-poids, car elle compte déjà pour 20 % du health.
+**Expansion** (2026-12-22, demande d'Arthur : un grand compte facturé à l'usage était à 100 sur la
+taille, la croissance des inscrits et les notes, sans rien sur ce que dit le client). Lue par le même
+appel que le ton (`judgeRecentTone`, lib/clients/health-summary.ts, **Sonnet** depuis le même jour :
+Haiku prenait un conditionnel pour une demande et changeait d'avis d'un passage à l'autre). L'IA
+relève jusqu'à 3 passages avec qui parle, leur type et s'ils sont fermes ; **le code décide** :
 
-Le même jour, les nouveaux inscrits prennent la place des crédits quand ceux-ci ne sont pas
-comparables. Sans eux, 15 des 23 comptes High l'étaient sans aucune mesure de consommation (taille +
-satisfaction = 50/50 = 100). Règles : `POTENTIAL_RULES`, lib/clients/adoption-types.ts.
+- seuls comptent les passages **du client**, d'un type d'expansion (places, population, programme,
+  demande de proposition) ; pas l'usage de ce qui est déjà acheté, un renouvellement à l'identique,
+  l'ajout d'un coach, un webinar ;
+- chaque passage doit se retrouver **mot pour mot** dans l'échange lu (`proveInExchanges`) :
+  introuvable, l'IA est relancée une fois, puis l'expansion n'est pas notée ;
+- un passage au conditionnel ("peut-être", "on pourrait", "could", "maybe"...) n'est jamais ferme.
+
+Relue seulement quand un échange est nouveau. Un jugement d'avant ce champ est relu une fois pour
+l'expansion seule, le ton gardé tel quel : le health ne bouge pas. Le potentiel suit au refresh de la
+fiche (`refreshPotential`, lib/platform/sync.ts, sans appel) et à chaque recalcul de l'usage (nuit,
+lundi, Refresh usage).
+
+Historique : le deal d'expansion HubSpot (25 points) a été retiré le 2026-12-21 (aucun deal ouvert sur
+les 37 comptes calculés). Le même jour, les nouveaux inscrits ont pris la place des crédits quand
+ceux-ci ne sont pas comparables. Le 2026-12-22, la relation (expansion 25, ton 10) entre dans le
+score, les autres signaux passent sur 100 (30 / 25 / 10 au lieu de 40 / 35 / 15). Règles :
+`POTENTIAL_RULES`, lib/clients/adoption-types.ts ; calcul `potentialOf`, lib/clients/adoption.ts.
 
 ## 7. Alertes
 

@@ -34,6 +34,7 @@ import { getCutoverSetting } from "../hubspot/cutover";
 import type { ClientAdoption } from "./adoption-types";
 import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
+import { refreshPotential } from "@/lib/platform/sync";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
 import { generateCoachBrief } from "./coach-brief";
@@ -910,6 +911,9 @@ export async function runClientRefresh(
 
     const { error: updateErr } = await db.from("clients").update(updatePayload).eq("id", clientId);
     if (updateErr) throw new Error(`refresh update failed: ${updateErr.message}`);
+
+    // Potentiel : ton et expansion relus, le score suit (usage stocké, sans appel).
+    await refreshPotential(clientId).catch((e) => console.warn(`[clients/refresh/${clientId}] potential failed:`, e instanceof Error ? e.message : e));
 
     return { ok: true, report };
   } catch (e) {

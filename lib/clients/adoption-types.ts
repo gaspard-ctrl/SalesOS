@@ -12,6 +12,7 @@
 
 import type { CoachingType, RatingsSummary, UsageCounts } from "@/lib/platform/normalize";
 import type { WindowBounds, WindowKey } from "@/lib/platform/windows";
+import type { HealthTone } from "./types";
 
 export const HEALTH_WEIGHTS = { relationship: 0.4, usage: 0.4, satisfaction: 0.2 } as const;
 export type HealthPillarKey = keyof typeof HEALTH_WEIGHTS;
@@ -117,18 +118,43 @@ export function bySeverity(a: { severity: AlertSeverity }, b: { severity: AlertS
   return SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
 }
 
-// Score Potentiel (Arthur, 2026-12-21). Une seule source pour le calcul
-// (potential dans adoption.ts) et les textes. Doc : health-score.md §6.
+// Score Potentiel (Arthur, 2026-12-21 ; relation avec le client ajoutée le
+// 2026-12-22). Une seule source pour le calcul (potentialOf dans adoption.ts)
+// et les textes. Doc : health-score.md §6. 100 points :
+//   la demande  : consommation (ou nouveaux inscrits) 30, expansion évoquée 25 ;
+//   la place    : inscrits vs effectif 25 ;
+//   l'humeur    : ton des échanges 10, notes des sessions 10.
+// Sans aucune mesure de la demande, pas de score : la taille et les notes
+// seules donnaient 100 à un compte dont on ne savait rien (cas d'un grand
+// compte facturé à l'usage, 2026-12-22).
 export const POTENTIAL_RULES = {
+  max: { consumption: 30, expansion: 25, headcount: 25, relationship: 10, satisfaction: 10 },
   // Sous ce total acheté, "100 % utilisé" ne veut rien dire (1 crédit sur 1).
   min_credits: 10,
+  // 90 % utilisés ou projection au-delà de 100 % : full ; rythme >= 1,1 :
+  // ahead ; 0,9 à 1,1 : on_pace.
+  consumption: { full: 30, ahead: 20, on_pace: 8 },
   // Nouveaux inscrits sur 90 jours, en % des inscrits d'avant. Remplace les
-  // crédits quand ils ne sont pas mesurables, avec les mêmes 40 points.
-  new_users: { full: 20, good: 10, min_base: 10 },
-  // Note pour tous les points (15) et pour une partie (9). Les notes AI sont
-  // plus basses que celles des sessions humaines.
-  rating: { human: { full: 4.8, good: 4.5 }, ai: { full: 4.5, good: 4.2 } },
+  // crédits quand ils ne sont pas mesurables, avec les mêmes points.
+  new_users: { full: 20, good: 10, min_base: 10, points: { full: 30, good: 20, some: 8 } },
+  // Inscrits en % de l'effectif HubSpot (le plus grand des types, jamais la somme).
+  headcount: { min_employees: 50, tiers: [{ under: 2, points: 25 }, { under: 10, points: 15 }, { under: 30, points: 6 }] },
+  // Lue par le juge de ton (health-summary.ts), extrait vérifié en code.
+  expansion: { explicit: 25, hint: 12 },
+  // Ton du client dans les échanges des 90 derniers jours (même juge).
+  relationship: { positive: 10, neutral: 4 },
+  // Note pour tous les points et pour une partie. Les notes AI sont plus
+  // basses que celles des sessions humaines.
+  rating: { human: { full: 4.8, good: 4.5 }, ai: { full: 4.5, good: 4.2 }, points: { full: 10, good: 6 } },
 } as const;
+
+// Lecture des échanges pour le Potentiel : le ton jugé au dernier refresh de
+// la fiche (clients.health.tone), avec l'expansion.
+export type PotentialRelation = {
+  tone: HealthTone | null;
+  // Le juge a échoué au dernier refresh : ni ton ni expansion lisibles.
+  tone_failed?: boolean;
+};
 
 export type PotentialSignal = {
   key: string;
@@ -137,6 +163,10 @@ export type PotentialSignal = {
   max: number;
   status: ComponentStatus;
   detail: string;
+  // Fait court de la carte Potential de Key insights (signal mesuré seulement).
+  short?: string | null;
+  // Précision affichée après le détail (pourquoi les crédits ne comptent pas).
+  note?: string | null;
 };
 export type PotentialLevel = "high" | "medium" | "low";
 export type Potential = {
@@ -144,6 +174,10 @@ export type Potential = {
   level: PotentialLevel | null;
   signals: PotentialSignal[];
   reason?: string | null;
+  // Points des signaux mesurés sur le total (100) : dit sur quoi repose le
+  // score. Absents : calcul d'avant le 2026-12-22.
+  measured_points?: number;
+  total_points?: number;
 };
 
 export type UsageWindow = { window: WindowBounds; usage: UsageCounts | null; fetched_at: string | null };

@@ -608,6 +608,23 @@ export type HealthTone = {
   meetings: Array<{ recording_id: string; title: string | null; date: string | null; url?: string | null }>;
   // Emails entrants du client lus avec les meetings (2026-12-11).
   emails?: Array<{ date: string | null; subject: string | null }>;
+  // Expansion évoquée par le client dans ces mêmes échanges, lue par le même
+  // appel (2026-12-22, signal du Potentiel, pas du health). null = l'IA en a vu
+  // une mais son extrait est introuvable mot pour mot : non noté. Absent =
+  // jugement d'avant ce champ, relu une fois au prochain refresh (le ton, lui,
+  // ne bouge pas).
+  expansion?: ToneExpansion | null;
+};
+export type ToneExpansion = {
+  // explicit : le client le demande ou le prévoit (nouvelle population, entité,
+  // pays, plus de places, nouvelle cohorte au-delà du périmètre). hint : intérêt
+  // sans engagement. none : rien. Un renouvellement à périmètre égal n'en est pas une.
+  level: "explicit" | "hint" | "none";
+  // Une phrase en anglais : ce que le client veut étendre. null si none.
+  summary: string | null;
+  // Extrait mot pour mot, vérifié en code dans l'échange cité.
+  quote: string | null;
+  source?: { kind: "meeting" | "email"; date: string | null; title: string | null; url?: string | null } | null;
 };
 // Pilier du health composé (lib/clients/health-compose.ts) : Relationship (le
 // score des 6 signaux ci-dessus), Usage (Activation + Retention) et
