@@ -295,7 +295,7 @@ export default function ClientsPage() {
 
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div className="ch-seg" role="group" aria-label="Whose clients">
-            {(["mine", "all"] as const).map((m) => (
+            {(["all", "mine"] as const).map((m) => (
               <button key={m} type="button" aria-pressed={ownerMode === m} onClick={() => setOwnerMode(m)}>
                 {m === "mine" ? "My clients" : "Everyone"}
               </button>
