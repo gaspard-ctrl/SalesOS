@@ -1,6 +1,6 @@
 // ────────────────────────────────────────────────────────────────────────
 // Helper partagé : télécharge un classeur Google Drive (.xlsx) via l'OAuth
-// Google existant (GOOGLE_DRIVE_REFRESH_TOKEN) et le parse avec la lib `xlsx`.
+// Google partagé (lib/drive-token.ts) et le parse avec la lib `xlsx`.
 //
 // Factorise le pattern autrefois dupliqué dans lib/billing/google-sheet.ts et
 // lib/ae-activity/revenue-sheet.ts. Best-effort : throw sur erreur réseau/env,
@@ -9,33 +9,7 @@
 // ────────────────────────────────────────────────────────────────────────
 
 import * as XLSX from "xlsx";
-
-let _driveAccessToken: string | null = null;
-let _driveTokenExpiry = 0;
-
-async function getDriveAccessToken(): Promise<string> {
-  if (_driveAccessToken && Date.now() < _driveTokenExpiry) return _driveAccessToken;
-  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
-  if (!refreshToken) throw new Error("GOOGLE_DRIVE_REFRESH_TOKEN manquant");
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      refresh_token: refreshToken,
-      client_id: process.env.GOOGLE_CLIENT_ID!,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-      grant_type: "refresh_token",
-    }),
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(`Refresh token Drive échoué (${res.status}): ${errBody.slice(0, 120)}`);
-  }
-  const { access_token, expires_in } = await res.json();
-  _driveAccessToken = access_token;
-  _driveTokenExpiry = Date.now() + ((expires_in ?? 3600) - 60) * 1000;
-  return access_token;
-}
+import { getDriveAccessToken } from "@/lib/drive-token";
 
 /** Télécharge un fichier Drive par son id et le parse comme classeur xlsx. */
 export async function downloadWorkbook(fileId: string): Promise<XLSX.WorkBook> {

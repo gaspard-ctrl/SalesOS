@@ -11,6 +11,7 @@ import { SlackNameInput } from "./_components/slack-name-input";
 import { HubspotOwnerInput } from "./_components/hubspot-owner-input";
 import { SignatureEditor } from "./_components/signature-editor";
 import { normalizeSignature, type EmailSignature } from "@/lib/email/signature";
+import { DRIVE_ACCOUNT_EMAIL, isDriveConnected } from "@/lib/drive-token";
 import { DEFAULT_BOT_GUIDE } from "@/lib/guides/bot";
 import { DEFAULT_PROSPECTION_GUIDE } from "@/lib/guides/prospection";
 
@@ -50,9 +51,10 @@ export default async function SettingsPage() {
 
   const { claudeActive, gmailConnected, slackDisplayName, hubspotOwnerId } = await getIntegrationStatus(user.id);
 
-  const [{ data: guides }, { data: globalGuides }] = await Promise.all([
+  const [{ data: guides }, { data: globalGuides }, driveConnected] = await Promise.all([
     db.from("users").select("user_prompt, prospection_guide, model_preferences, email_signature").eq("id", user.id).single(),
     db.from("guide_defaults").select("key, content"),
+    isDriveConnected(),
   ]);
 
   const signature: EmailSignature | null = guides?.email_signature
@@ -119,15 +121,15 @@ export default async function SettingsPage() {
           status={
             <span
               className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium"
-              style={process.env.GOOGLE_DRIVE_REFRESH_TOKEN
+              style={driveConnected
                 ? { background: "#f0fdf4", color: "#16a34a" }
                 : { background: "#fef2f2", color: "#991b1b" }}
             >
-              <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: process.env.GOOGLE_DRIVE_REFRESH_TOKEN ? "#22c55e" : "#ef4444" }} />
-              {process.env.GOOGLE_DRIVE_REFRESH_TOKEN ? "Connected" : "Not configured"}
+              <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: driveConnected ? "#22c55e" : "#ef4444" }} />
+              {driveConnected ? "Connected" : "Disconnected"}
             </span>
           }
-          note={!process.env.GOOGLE_DRIVE_REFRESH_TOKEN ? "GOOGLE_DRIVE_REFRESH_TOKEN variable to configure." : undefined}
+          note={!driveConnected ? `Google Drive cannot be reached. If this persists, reconnect Gmail above while signed in as ${DRIVE_ACCOUNT_EMAIL}.` : undefined}
         />
 
         {/* HubSpot */}

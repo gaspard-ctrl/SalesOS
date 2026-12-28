@@ -11,6 +11,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import * as XLSX from "xlsx";
 import { IMPROVEMENT_PLAN_FILE_ID } from "@/lib/improvement-plan/config";
+import { getDriveAccessToken } from "@/lib/drive-token";
 import type { ToolModule } from "./types";
 
 const RESTRICTED_FILE_IDS = new Set([IMPROVEMENT_PLAN_FILE_ID]);
@@ -18,36 +19,6 @@ const RESTRICTED_MESSAGE =
   "Ce fichier (plan d'amélioration Coachello) est réservé aux Agents CoachelloHQ : il n'est pas lisible ici. Dans un agent, utilise l'outil get_improvement_plan (source Improvement plan). Ne cherche pas son contenu ailleurs.";
 
 type DriveListItem = { id: string; name: string; mimeType: string; modifiedTime: string; webViewLink: string };
-
-// ── Token Drive (partagé via env var) ────────────────────────────────────────
-
-let _driveAccessToken: string | null = null;
-let _driveTokenExpiry = 0;
-
-export async function getDriveAccessToken(): Promise<string> {
-  if (_driveAccessToken && Date.now() < _driveTokenExpiry) return _driveAccessToken;
-  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
-  if (!refreshToken) throw new Error("GOOGLE_DRIVE_REFRESH_TOKEN manquant dans .env");
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      refresh_token: refreshToken,
-      client_id: process.env.GOOGLE_CLIENT_ID!,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-      grant_type: "refresh_token",
-    }),
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    console.error("[Drive] Token refresh failed:", res.status, errBody);
-    throw new Error(`Refresh token Drive échoué (${res.status}): ${errBody.slice(0, 100)}`);
-  }
-  const { access_token, expires_in } = await res.json();
-  _driveAccessToken = access_token;
-  _driveTokenExpiry = Date.now() + ((expires_in ?? 3600) - 60) * 1000;
-  return access_token;
-}
 
 const GOOGLE_SHEET_MIME = "application/vnd.google-apps.spreadsheet";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

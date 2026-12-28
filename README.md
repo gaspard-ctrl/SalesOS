@@ -641,7 +641,7 @@ Un seul écran, **trois couches qui se cumulent** selon le profil (un Head of Sa
 - **Scopes** : `gmail.send`, `gmail.readonly`, `gmail.compose`, `calendar.readonly`, `drive.readonly`, `analytics.readonly`, `webmasters.readonly`
 - **Redirect URI** : `{NEXT_PUBLIC_APP_URL}/api/gmail/callback`
 - **Variables** : `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- **Drive (admin)** : un refresh token Drive global est stocké via `/api/admin/drive-token` (`GOOGLE_DRIVE_REFRESH_TOKEN` en fallback) pour les recherches Drive de l'agent IA
+- **Drive (partagé)** : [lib/drive-token.ts](lib/drive-token.ts) utilise la connexion Google (Settings > Gmail) du compte `DRIVE_ACCOUNT_EMAIL` (défaut arthur@coachello.io), avec `GOOGLE_DRIVE_REFRESH_TOKEN` en secours. Sert au classeur revenue (pot, AE Activity, outils revenue) et à la recherche Drive de CoachelloAI. Accès révoqué par Google : reconnecter Gmail dans Settings avec ce compte suffit. Le statut Drive de Settings teste réellement l'API
 - **Lecture Drive (CoachelloAI + agents, [lib/chat/tools/drive.ts](lib/chat/tools/drive.ts))** : le type réel du fichier est lu dans ses métadonnées, pas pris au modèle. Docs et Slides sont exportés en texte, un **Google Sheet natif est exporté en xlsx** (le téléchargement direct `alt=media` y renvoie 403 et l'export texte n'existe pas pour les Sheets), un .xlsx est téléchargé ; les classeurs sont rendus en CSV onglet par onglet (tous les onglets s'ils tiennent sous 12 000 caractères). Les outils acceptent un ID ou une URL `docs.google.com`. Un fichier n'est lisible que s'il est partagé avec le compte Google du refresh token Drive (aujourd'hui arthur@coachello.io : son Mon Drive, le Drive partagé "Coachello" et les fichiers partagés avec lui). **Fichiers réservés** : le plan d'amélioration est refusé par ces outils (voir `get_improvement_plan`).
 - **Search Console** : `SEARCH_CONSOLE_SITE_URL` à configurer
 
@@ -717,7 +717,8 @@ LEAD_VALIDATOR_EMAIL=            # (optionnel) email (table users) de la seule p
 # Google OAuth (Gmail + Calendar + Drive + GA4 + Search Console)
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-GOOGLE_DRIVE_REFRESH_TOKEN=     # refresh token Drive partagé (fallback)
+DRIVE_ACCOUNT_EMAIL=            # (optionnel) compte dont la connexion Google sert au Drive partagé. Défaut : arthur@coachello.io
+GOOGLE_DRIVE_REFRESH_TOKEN=     # refresh token Drive de secours
 SEARCH_CONSOLE_SITE_URL=https://coachello.io/
 NEXT_PUBLIC_APP_URL=https://votre-app.netlify.app
 

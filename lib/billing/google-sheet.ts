@@ -5,7 +5,7 @@ import type { Billing } from "../clients/types";
 // Contexte facturation depuis l'onglet "Historique" du fichier revenue
 // (Google Drive xlsx). Une ligne par société :
 //   Company | RFP | Total | Revenue 2022 | ... | Revenue 2026
-// Lecture via l'OAuth Google existant (GOOGLE_DRIVE_REFRESH_TOKEN), download
+// Lecture via l'OAuth Google partagé (lib/drive-token.ts), download
 // Drive + parsing xlsx (lib déjà installée). Pas de service account.
 //
 // Best-effort partout : si l'env manque, si Drive est down, ou si aucune ligne
