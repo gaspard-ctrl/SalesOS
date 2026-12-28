@@ -5,8 +5,7 @@
  */
 
 import { toSlackMrkdwn } from "@/lib/slack/mrkdwn";
-import { lookupSlackIdByEmail } from "@/lib/slack/lookup";
-import { db } from "@/lib/db";
+import { openUserDm, SlackDmError } from "@/lib/slack/dm";
 import { describeSchedule } from "./schedule";
 import type { AgentRow } from "./types";
 
@@ -76,16 +75,18 @@ function appUrl(): string {
   return (process.env.NEXT_PUBLIC_APP_URL || process.env.URL || "").replace(/\/$/, "");
 }
 
+// Ouverture du DM partagée avec Reviews (lib/slack/dm.ts) ; l'agent garde ses messages d'erreur.
 async function resolveDmChannel(ownerId: string): Promise<string> {
-  const { data: user } = await db.from("users").select("email, slack_user_id").eq("id", ownerId).single();
-  const memberId = user?.slack_user_id || (user?.email ? await lookupSlackIdByEmail(user.email) : null);
-  if (!memberId) {
-    throw new Error("Your Slack account could not be found. Set your Slack name in Settings, then run the agent again.");
+  try {
+    return await openUserDm(ownerId);
+  } catch (e) {
+    if (!(e instanceof SlackDmError)) throw e;
+    if (e.reason === "no_slack_account") {
+      throw new Error("Your Slack account could not be found. Set your Slack name in Settings, then run the agent again.");
+    }
+    if (e.reason === "open_failed") throw new Error(`Could not open your Slack DM (${e.slackError ?? "unknown error"}).`);
+    throw e;
   }
-  const dm = await slackCall("conversations.open", { users: memberId });
-  const channelId = (dm.channel as { id?: string } | undefined)?.id;
-  if (!dm.ok || !channelId) throw new Error(`Could not open your Slack DM (${dm.error ?? "unknown error"}).`);
-  return channelId;
 }
 
 export type SlackDelivery = { channel: string; ts: string; permalink: string | null };

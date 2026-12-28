@@ -25,6 +25,7 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { useUser, UserButton } from "@clerk/nextjs";
@@ -83,7 +84,8 @@ export default function Sidebar() {
     [pathname, isAdmin, collapsed, toggle, user, closeMobile]
   );
 
-  if (pathname?.startsWith("/pokedex") || pathname?.startsWith("/pot")) return null;
+  // Sections à part, avec leur propre en-tête : pas de sidebar.
+  if (pathname?.startsWith("/pokedex") || pathname?.startsWith("/pot") || pathname?.startsWith("/people")) return null;
 
   const desktopWidth = collapsed ? 56 : 208;
 
@@ -278,6 +280,15 @@ function SidebarBody({
             tone="bottom"
           />
         )}
+        {/* People (entretiens et objectifs) : section à part, sans cette sidebar. */}
+        <NavLink
+          href="/people"
+          label="People"
+          icon={Users}
+          active={false}
+          collapsed={collapsed}
+          tone="bottom"
+        />
         <NavLink
           href="/settings"
           label="Settings"

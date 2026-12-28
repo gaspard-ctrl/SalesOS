@@ -533,6 +533,34 @@ Page **hors navigation** (lien direct, login CoachelloHQ requis ; ni sidebar ni 
 
 ### Mon dashboard (`/dashboard`) — page d'accueil
 **C'est là qu'on arrive par défaut**, accessible à tous. `/` ne rend rien : elle redirige vers `/dashboard` ([app/page.tsx](app/page.tsx)), et reste la porte d'entrée unique (redirection post-connexion Clerk, signets, `redirect("/")` des pages admin refusées à un non-admin) pour n'avoir qu'un endroit à changer si l'accueil bouge. Le chat, qui occupait `/`, vit sur [`/chat`](app/chat/page.tsx) ; un vieux lien `/?q=<question>` est réacheminé vers `/chat` avec sa question intacte.
+### People (`/people`) : entretiens et objectifs (2026-12-22)
+Nom affiché **People** (renommée le 2026-12-22, d'abord appelée Reviews), URL `/people` ; le code garde le nom technique `reviews` (`lib/reviews/`, routes `/api/reviews/*`, tables `review_*`, migration `reviews.sql`). Section **à part** sur la même URL (comme `/pot`) : ni sidebar ni pastille CoachelloAI, un en-tête propre (My reviews · My team · Admin selon le rôle, retour vers CoachelloHQ), accent rose Coachello #F00050 (thème `.ch-reviews` de [globals.css](app/globals.css), le reste de l'app reste en #f01563), une colonne sur mobile (les liens arrivent par Slack). Lien « People » en bas de la sidebar pour tout le monde. Pour tous les comptes CoachelloHQ (pas d'accès limité à People : un nouvel arrivant passe par Clerk, un premier login, puis Admin > People). Guide d'utilisation (salariés, managers, liste RH, et piste d'un mini 360) : [__documentation/people.md](__documentation/people.md).
+
+- **Une année** : kick-off (janvier : 3 à 5 objectifs, plan de développement), check-ins Q1, Q2, Q3 (un statut par objectif On track / At risk / Off track / Done, 7 critères notés de 1 à 5 étoiles avec commentaire par les deux côtés, 3 questions ouvertes ; repris du prototype de Gaspard le 2026-12-28), bilan annuel (chaque objectif noté de 1 à 5 étoiles, les 7 mêmes critères, évaluation globale à 4 niveaux, carrière et formation). **Pas de Q4** : le bilan le remplace. Bilan N et kick-off N+1 sont deux campagnes à caler la même semaine.
+- **Les objectifs sont le fil** (`review_objectives`, par salarié et par année) : proposés au kick-off, notés à chaque check-in, évalués au bilan. **Au kick-off, chacun propose les siens dans son propre côté** (`proposals` dans ses réponses, à l'aveugle comme le reste) ; après le 1:1, le manager écrit la **liste convenue** en clôturant (préremplie avec les deux propositions, dédoublonnées), qui devient la liste officielle de l'année ; le salarié l'accuse avec le compte-rendu. **Seul le manager actuel** modifie ensuite la liste officielle (ajout, abandon avec une raison) : le salarié ne la modifie ni ne la supprime jamais, la liste RH la lit. Après le kick-off un objectif ne se supprime plus, il s'abandonne (barré dans la grille, retiré des check-ins ouverts après l'abandon).
+- **Une campagne** = un type d'entretien pour un groupe : participants, ouverture, date limite des évaluations, date limite des 1:1, jours de rappel, note ajoutée aux invitations. Brouillon, programmée (ouverte par le cron le jour J) ou ouverte tout de suite. À l'ouverture : questions **figées** (copie du modèle), une review par participant avec son manager du moment, invitations Slack. Refus d'ouvrir tant qu'un participant n'a pas de manager.
+- **Une review, à l'aveugle** : personne n'écrit dans le texte d'un autre. Salarié et manager remplissent chacun leur côté (brouillon sauvegardé en continu, visible de son seul auteur, modifiable après envoi tant que l'autre n'a pas envoyé) ; quand les deux sont envoyés, ils se révèlent côte à côte (« Ready for 1:1 »). Après le 1:1, le manager clôt avec date et « Summary and next steps » ; le salarié accuse lecture (commentaire facultatif). Le manager peut corriger son résumé jusqu'à l'accusé de lecture.
+- **Écrans** : My reviews (prochaine étape, ce qui attend le manager, objectifs avec le dernier statut donné par chacun, historique), page d'une review, My team (Team pour la liste RH, groupée par manager), progression d'une personne (grille objectifs × Kick-off / Q1 / Q2 / Q3 / Year-end : le statut donné par chacun une fois les deux côtés envoyés, un seul chip s'ils sont d'accord, les deux sinon ; jamais fusionnés en un « statut convenu »), Admin, réservé à la liste RH (Campaigns, People, Questions, Messages & settings) et suivi d'une campagne (qui a rempli quoi, relances, échecs Slack, ajouter un participant, changer le manager d'une review, annuler une review, clôturer, supprimer).
+- **Qui voit quoi** ([lib/reviews/access.ts](lib/reviews/access.ts), seul endroit de ces règles, appliqué côté serveur : l'API ne renvoie jamais un contenu non autorisé) : le salarié voit ses reviews et le côté manager une fois les deux envoyés ; le manager (celui de la review, ou le manager actuel pour l'historique) voit les reviews de ses reports et le côté salarié une fois les deux envoyés ; la **liste RH** est la seule à accéder à l'admin de People (campagnes, personnes, questions, messages, avancement) et lit tout ce qui est envoyé, jamais les brouillons ; ses propres reviews suivent la règle salarié ; elle n'est modifiable que par ses membres (changements historisés). Les **admins CoachelloHQ** (`users.is_admin`) **n'ont aucun droit particulier dans People** (décision d'Arthur du 2026-12-22, le drapeau n'est pas lu) : ce sont des salariés comme les autres. ⚠ Limite assumée : la confidentialité est garantie par l'app, pas face à quelqu'un qui a accès à la base Supabase (clé service role).
+- **Slack** ([lib/reviews/notify.ts](lib/reviews/notify.ts)) : DM du bot avec un bouton vers la page, **jamais de contenu d'entretien** (noms, campagne, dates). Six messages modifiables dans l'admin avec variables, aperçu et « Send me a test » : invitation salarié, invitation manager (un seul DM pour toute son équipe), rappel salarié, rappel manager (liste générée de ce qui manque par report), « both submitted » aux deux, « completed » au salarié. Rappels aux jours choisis autour de l'échéance (défaut -3, 0, +3 jours ; échéance des évaluations pour remplir, des 1:1 pour clore), un seul par personne et par passage, au **dernier palier atteint** (un palier tombé un week-end part le lundi). Mode **Off / Test / On** dans l'admin, Test par défaut : tout part au créateur de la campagne, préfixé du vrai destinataire. Idempotence : une clé par review et par message dans `review_notifications`, réservée avant l'envoi et préfixée par le mode, 3 essais, échec affiché dans le suivi de campagne. Une campagne ouverte en mode Off envoie ses invitations au premier passage après le passage en On. À vérifier au premier envoi réel : si Slack affiche un avertissement au clic sur le bouton (Interactivity activée sur l'app Slack), repasser aux liens mrkdwn.
+- **Passage quotidien** ([lib/reviews/tick.ts](lib/reviews/tick.ts)) : jours ouvrés, à partir de 9h Paris : ouvre les campagnes programmées, rattrape les invitations pas parties, envoie les rappels dus. Relancé dans la journée, il n'envoie rien de plus. Bouton « Run the daily job now » dans Admin > Messages & settings.
+- **Questions par défaut** ([lib/reviews/templates.ts](lib/reviews/templates.ts)), modifiables par type dans l'admin (libellé, type texte / étoiles 1-5 avec commentaire facultatif / performance 4 niveaux, qui répond, obligatoire) ; le bloc objectifs est fixe en tête. Les 7 critères (Quality of work, Collaboration and team spirit, Autonomy and initiative, Communication, Well-being and workload, Motivation and engagement, Skills development) gardent les mêmes ids au check-in et au bilan, pour suivre un critère sur l'année ; « atteinte des objectifs » du prototype n'est pas repris, le bloc objectifs le couvre. Une fois les deux côtés envoyés, les questions posées aux deux sont comparées côte à côte, un écart de 2 étoiles ou plus est signalé. Dans le formulaire, chacun voit ce qu'il avait répondu à son dernier check-in ou bilan (statut de chaque objectif, note de chaque critère). Une note d'objectif au bilan est rangée en texte (`"1"` à `"5"`) dans le même champ `status` que les statuts du check-in. Une campagne déjà ouverte garde ses questions. Note : l'entretien professionnel (obligation légale FR tous les 2 ans) est distinct ; le bilan peut en porter les questions, l'outil ne garantit pas la conformité.
+- **Hors CoachelloAI, Agents et MCP** (décision d'Arthur du 2026-12-22, exception à la règle du projet, écrite dans [CLAUDE.md](CLAUDE.md)) : données RH confidentielles, aucun outil ne les lit. Une réponse de CoachelloAI est stockée et relue dans RAG Insights, et un agent peut poster son résultat en canal ou à un groupe.
+- **Hors périmètre, volontairement** : 360 et feedback entre pairs, salaire, IA, export PDF, saisie dans Slack, onglet Home du bot.
+- **Code** : [lib/reviews/](lib/reviews/) (types, modèles, règles d'accès, statuts, stockage, campagnes, Slack, passage quotidien, données des pages dans `views.ts`), pages [app/people/](app/people/), routes [app/api/reviews/](app/api/reviews/), cron [reviews-tick-scheduled.mts](netlify/functions/reviews-tick-scheduled.mts). Contrôle des règles (révélation, accès, rappels, messages) : `node --no-warnings --import ./scripts/ts-hooks/register.mjs scripts/check-reviews.mts`.
+
+> **Appliquée le 2026-12-28** : migration [reviews.sql](supabase/migrations/reviews.sql) (`review_members`, `review_settings`, `review_templates`, `review_campaigns`, `reviews`, `review_objectives`, `review_notifications`). Sans elle chaque page de `/people` affiche « People is not set up yet » avec le nom de la migration, et les routes répondent 503.
+>
+> **Première liste RH** : vide après la migration, et personne n'accède à l'admin tant qu'elle est vide (les admins CoachelloHQ non plus). Elle se règle une fois dans l'éditeur SQL de Supabase, comme `users.is_admin` ; ensuite ses membres la gèrent dans l'admin (Messages & settings). Chaque personne doit s'être connectée une fois à CoachelloHQ :
+> ```sql
+> update review_settings
+> set hr_user_ids = array(select id from users where email in ('prenom.nom@coachello.io')), updated_at = now()
+> where id = true;
+> ```
+> Ensuite, depuis l'admin : People (participants et managers), Messages & settings (mode Test), une campagne de test, puis mode On.
+>
+> **État au premier déploiement (2026-12-28)** : liste RH réglée, données de test effacées, **mode Slack sur Off** (aucun message ne part, le passage quotidien tourne sans rien envoyer). Le passer en Test puis On dans Messages & settings le moment venu.
+
 
 Un seul écran, **trois couches qui se cumulent** selon le profil (un Head of Sales est les trois à la fois) :
 - **Tout le monde** : bonjour, et le *pouls de l'entreprise* (facturé vs objectif du trimestre en cours + cumul annuel, via [app/api/company/pulse/route.ts](app/api/company/pulse/route.ts), agrégé et sans ventilation par personne).
@@ -979,6 +1007,7 @@ Voir section 1 pour la description fonctionnelle de chaque module. Cette section
 
 ### Briefing
 
+| `/people/*` | [app/people/](app/people/) (layout à part, sans sidebar ; progression d'une personne sur `/people/<id>`, soi-même sur `/people/me`, une review sur `/people/r/<id>`) | Accès : [lib/reviews/access.ts](lib/reviews/access.ts) - Données des pages : [lib/reviews/views.ts](lib/reviews/views.ts) - Questions et messages par défaut : [lib/reviews/templates.ts](lib/reviews/templates.ts) - Slack : [lib/reviews/notify.ts](lib/reviews/notify.ts) |
 | Route | Méthode | Description |
 |-------|---------|-------------|
 | `/api/briefing/gather` | POST | Collecte multi-source (HubSpot + Gmail + Slack + Tavily + deal_scores). Cache 4h. |
@@ -1171,6 +1200,21 @@ Voir section 11 pour les détails.
 
 ### Intégrations
 - **[hubspot.ts](lib/hubspot.ts)** — Client HubSpot CRM (contacts, deals, companies, associations batch, context rendering pour l'IA).
+### People (`/api/reviews/*`)
+
+Écritures seulement : les pages lisent via [lib/reviews/views.ts](lib/reviews/views.ts). Chaque route vérifie le rôle ([lib/reviews/access.ts](lib/reviews/access.ts)) ; table absente = 503 qui nomme la migration.
+
+| Route | Méthode | Description |
+|-------|---------|-------------|
+| `/api/reviews/r/[id]` | PATCH / POST | Brouillon de son côté (au kick-off : ses objectifs proposés) ; `action` = `submit` (refusé avec la liste des réponses obligatoires manquantes), `edit` (rouvre son côté tant que l'autre n'a pas envoyé), `complete` / `update_summary` (manager, après les deux envois ; au kick-off, `complete` reçoit la liste convenue `objectives` qui devient la liste officielle), `acknowledge` (salarié). |
+| `/api/reviews/objectives` et `/[id]` | POST / PATCH / DELETE | Liste officielle, **manager actuel seulement** : ajouter, modifier, abandonner (`drop` + raison), rétablir, supprimer (avant la clôture du kick-off seulement). Refusé au salarié et à la liste RH. |
+| `/api/reviews/admin/campaigns` et `/[id]` | POST / DELETE | Créer (brouillon, programmée, ouverte) ; `action` = `open`, `close`, `remind`, `add_participant`, `remove_participant` ; supprimer. Liste RH seulement. |
+| `/api/reviews/admin/reviews/[id]` | POST | `set_manager`, `cancel`, `restore`, `remind` sur une review. |
+| `/api/reviews/admin/members` | PATCH | Participe, manager, poste. |
+| `/api/reviews/admin/templates/[kind]` | PUT / DELETE | Questions d'un type ; retour aux questions par défaut. |
+| `/api/reviews/admin/settings` | PATCH / POST | Mode Slack, textes des messages, rappels par défaut, liste RH (ses membres seulement) ; message de test en DM à soi. |
+| `/api/reviews/cron/tick` | POST | Passage quotidien. `Bearer CRON_SECRET` (route publique dans `middleware.ts`) ou un membre de la liste RH (forcé, quelle que soit l'heure). |
+
 - **[gmail.ts](lib/gmail.ts)** — `getGmailAccessToken()` (auto-refresh), `buildRawEmail()` MIME base64url.
 - **[google-calendar.ts](lib/google-calendar.ts)** — Événements (max 50).
 - **[google-analytics.ts](lib/google-analytics.ts)** — GA4 (KPIs : sessions, users, events, durée, trafic).
@@ -1652,6 +1696,17 @@ CREATE TABLE agents (
   status TEXT,                       -- draft | active | paused
   design_status TEXT, design_error TEXT, design_notes JSONB, -- hypothèses + raison de chaque source
   next_run_at TIMESTAMPTZ,           -- NULL si non actif ; lu par le dispatcher
+### People (`/people`, tables `review_*`)
+
+Migration : [reviews.sql](supabase/migrations/reviews.sql). Aucune RLS (comme le reste) : l'accès est filtré par [lib/reviews/access.ts](lib/reviews/access.ts).
+- `review_members` (`user_id` PK → users, `manager_id`, `active`, `job_title`) : qui participe et son manager, à part de `users`.
+- `review_settings` (une ligne) : `hr_user_ids`, `slack_mode` (`off` / `test` / `on`, défaut `test`), `messages` (textes modifiés), `reminder_days`, `history` (changements de mode, de messages et de liste RH).
+- `review_templates` (`kind` PK) : questions modifiées d'un type ; pas de ligne = questions par défaut du code.
+- `review_campaigns` : `kind`, `year`, `quarter` (1-3), `status` (`draft` / `scheduled` / `open` / `closed`), `opens_on`, `due_on`, `meeting_by`, `reminder_days`, `participant_ids`, `questions` (copie figée à l'ouverture), `intro`.
+- `reviews` : une par salarié et par campagne (UNIQUE), `self_answers` / `manager_answers` JSONB (`{ objectives: { <id>: { status, comment } }, proposals: [{ title, measure }] (kick-off), values: { <question>: valeur } }`) avec leur date d'envoi, `meeting_on`, `summary`, `completed_at`, `employee_comment`, `acknowledged_at`, `cancelled_at`.
+- `review_objectives` : par salarié et par année, `title`, `measure`, `position`, `dropped_at` + `dropped_reason`.
+- `review_notifications` (`key` PK `<mode>:<message>:<review>...`) : journal et idempotence des DMs Slack, `error` et `attempts` (3 essais).
+
   last_run_at TIMESTAMPTZ, last_run_status TEXT, last_delivered_at TIMESTAMPTZ, run_count INT,
   created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
 );
@@ -1732,6 +1787,7 @@ Message Slack **privé** à chaque AE deux fois par mois, refondu le 2026-12-03 
 - **Périmètre** : cartes ouvertes de Prospection et Sales, hors To nurture, TEST et DEMO.
 - **Contenu** : résumé (cartes par colonne HubSpot, montant Sales, niveaux de score montés ou descendus depuis le scoring précédent, critère BANT qui manque le plus, cartes sans score), puis 3 rubriques de 3 deals au plus, un deal une seule fois :
   - *In Sales, but not solid yet* : pipeline Sales, score sous 60, critères sans aucune information du prospect ;
+| `reviews-tick-scheduled.mts` | `0,30 7-9 * * 1-5` (jours ouvrés) | `POST /api/reviews/cron/tick` | `Bearer CRON_SECRET` | **People** ([lib/reviews/tick.ts](lib/reviews/tick.ts)) : à partir de 9h Paris, ouvre les campagnes programmées, rattrape les invitations Slack pas parties, envoie les rappels dus. Idempotent : les passages suivants de la journée n'envoient rien. Aucun appel LLM. |
   - *Close to the next column* : Prospection, 10 points ou moins de la colonne suivante (hors RFP et Forced move, que le workflow ne déplace pas) ;
   - *No contact for 30+ days* : dernier contact HubSpot de 30 jours ou plus et aucune activité planifiée (avant la tâche HubSpot de Gaëlle à 60 jours). Prioritaire sur les deux autres.
 - ⚠ **Conventions** : tri par score, pas par montant (beaucoup de montants sont les 20 000 € par défaut) ; "rien de planifié" seul n'est pas une rubrique (plusieurs AE ne saisissent aucune activité) ; un score d'avant le BANT compte comme "not scored" ; R1 scheduled est compté mais jamais listé ; les niveaux viennent de `deal_score_history` (premier lot : 01/12/2026), donc la ligne "Since ..." apparaît à partir du 16/12.
@@ -1977,6 +2033,9 @@ Un nouvel outil ajouté à un module existant de [lib/chat/tools/](lib/chat/tool
 1. Ajouter la feature dans `FEATURES` de [app/admin/_components/model-preferences-admin.tsx](app/admin/_components/model-preferences-admin.tsx) (clé + label + `defaultModel`)
 2. Côté code, résoudre le modèle via [lib/models/get-model-preference.ts](lib/models/get-model-preference.ts) : `await getModelPreference("<clé>", <défaut hardcodé>)` à la place du modèle en dur, et passer la valeur au `messages.create` ET au `logUsage`
 3. (optionnel) Mapper la/les clé(s) de log feature → clé pref dans `FEATURE_TO_PREF` de [app/admin/logs/_components/usage-tabs.tsx](app/admin/logs/_components/usage-tabs.tsx) pour le catalogue
+### 3. L'inscrire aux entretiens (People)
+Dans `/people/admin?tab=people` (liste RH) : son manager, son poste, « Participates ». Donner un manager à une personne pas encore réglée l'inscrit aux prochaines campagnes. Pour une campagne déjà ouverte : « Add participant » dans le suivi de la campagne ; un kick-off d'arrivée se fait avec une campagne Kick-off à un seul participant.
+
 4. Nouveau modèle : l'ajouter dans `MODEL_PRICES` de [lib/usage/pricing.ts](lib/usage/pricing.ts) (sinon compté au tarif Sonnet 4.6 et signalé dans l'admin et le bilan Slack)
 
 ### Ajouter un appel Claude
