@@ -23,6 +23,7 @@ import { composeHealth } from "./health-compose";
 import type { ClientAdoption } from "./adoption-types";
 import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
+import { readRelationship } from "./relationship-read";
 import { refreshPotential } from "@/lib/platform/sync";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
@@ -232,7 +233,14 @@ export async function runClientEnrichment(
       },
     );
 
-    const [msg, detectedPrograms, coachBrief, dealRecap, news, billing, hubspotSuggestions, toneRes, dealFields] = await Promise.all([
+    // Lecture approfondie de la relation (moitié du Potentiel, hors health). Un
+    // échec n'arrête rien : la lecture précédente reste.
+    const relationshipPromise = readRelationship(ctx, userId).catch((e) => {
+      console.warn(`[clients/enrich/${clientId}] relationship read failed:`, e instanceof Error ? e.message : e);
+      return null;
+    });
+
+    const [msg, detectedPrograms, coachBrief, dealRecap, news, billing, hubspotSuggestions, toneRes, dealFields, relationshipRead] = await Promise.all([
       fieldsPromise,
       programsPromise,
       briefPromise,
@@ -242,6 +250,7 @@ export async function runClientEnrichment(
       hubspotSuggestionsPromise,
       tonePromise,
       dealFieldsPromise,
+      relationshipPromise,
     ]);
 
     logUsage(userId, clientsModel, msg.usage.input_tokens, msg.usage.output_tokens, "clients_enrich_fields");
@@ -346,6 +355,7 @@ export async function runClientEnrichment(
         news: newsForHealth,
         tone: toneRes.tone,
         toneError: toneRes.error,
+        relationshipRead,
       }),
       (row.adoption as ClientAdoption | null | undefined) ?? null,
       await loadAdoptionMode(),
@@ -417,7 +427,7 @@ export async function runClientEnrichment(
       // pour basculer en "error" avec le message visible sur la fiche.
       throw new Error(`final update failed: ${updateErr.message}`);
     }
-    // Potentiel : ton et expansion relus, le score suit (usage stocké, sans appel).
+    // Potentiel : relation relue, le score suit (usage stocké, sans appel).
     await refreshPotential(clientId).catch((e) => console.warn(`[clients/enrich/${clientId}] potential failed:`, e instanceof Error ? e.message : e));
     // Rattrapage si l'import n'a pas trouvé de logo (best-effort, une seule fois).
     await ensureClientLogo(clientId);

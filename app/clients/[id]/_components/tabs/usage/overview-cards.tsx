@@ -1,5 +1,6 @@
 "use client";
 
+import { Fragment } from "react";
 import { COLORS } from "@/app/clients/_components/theme";
 import type { ClientAdoption } from "@/lib/clients/adoption-types";
 import type { CoachingType, UsageCounts } from "@/lib/platform/normalize";
@@ -224,11 +225,16 @@ export function SatisfactionCard({ adoption, type }: { adoption: ClientAdoption;
 }
 
 const SIGNAL_LABEL: Record<string, string> = {
-  consumption: "Consumption",
-  new_users: "New users",
-  expansion: "Expansion raised",
-  headcount: "Headcount",
   relationship: "Relationship",
+  consumption: "Credits used",
+  new_users: "New users",
+  started: "Started",
+  onboarded: "Onboarded",
+  depth: "Sessions per user",
+  stopped_after_one: "Stopped after 1",
+  headcount: "Headcount",
+  // Calculs d'avant le 2026-12-28.
+  expansion: "Expansion raised",
   satisfaction: "Session ratings",
 };
 
@@ -250,7 +256,26 @@ export function PotentialCard({ adoption }: { adoption: ClientAdoption }) {
         style={{ marginBottom: 8 }}
       />
       {signals.map((s) => (
-        <Line key={s.key} label={SIGNAL_LABEL[s.key] ?? s.label} detail={s.note ? `${s.detail} ${s.note}` : s.detail} value={s.status === "scored" ? `${s.points} / ${s.max}` : "-"} />
+        <Fragment key={s.key}>
+          <Line label={SIGNAL_LABEL[s.key] ?? s.label} detail={s.note ? `${s.detail} ${s.note}` : s.detail} value={s.status === "scored" ? `${s.points} / ${s.max}` : "-"} />
+          {s.parts?.map((x) => (
+            <Line
+              key={x.key}
+              label={<span style={{ display: "block", paddingLeft: 12, color: COLORS.ink2 }}>{x.label}</span>}
+              detail={
+                <>
+                  {x.detail}
+                  {x.quote && (
+                    <span style={{ display: "block", marginTop: 3, fontSize: 12, color: COLORS.ink3 }}>
+                      &ldquo;{x.quote}&rdquo;{x.source ? ` (${x.source})` : ""}
+                    </span>
+                  )}
+                </>
+              }
+              value={<span style={{ fontWeight: 500, color: COLORS.ink2 }}>{x.points === null ? "-" : x.max ? `${x.points} / ${x.max}` : x.points}</span>}
+            />
+          ))}
+        </Fragment>
       ))}
     </Card>
   );

@@ -158,47 +158,69 @@ Affiché dans l'onglet Usage de la fiche, dans la vue Map de /clients et, depuis
 une petite carte **Potential** de Key insights (sous la carte Usage : un fait par signal, les points
 dans le (i)). Marqué **Beta** : la pondération reste à valider avec les CSM.
 
-Marge de développement du compte, sur 100 : **points gagnés / points des signaux mesurables**.
-Il faut au moins 2 signaux mesurables, **dont une mesure de la demande** (consommation, nouveaux
-inscrits ou expansion évoquée), sinon pas de score. La carte dit sur combien de points le score
-repose ("Measured on 65 of 100 points").
+Répartition décidée par Arthur le 2026-12-28 : **relation 50, usage 30, notes des sessions 10,
+effectif 10**. Score = points gagnés / points des blocs mesurables. **Sans lecture de la relation, pas
+de score** ; il faut aussi au moins une autre mesure. La carte dit sur combien de points il repose.
 
-| Signal | Points |
-|---|---|
-| **Demande** : consommation en avance sur le contrat | 30 si 90 % des crédits sont utilisés ou si la projection dépasse 100 % avant la fin ; 20 en avance (rythme ≥ 1,1) ; 8 au rythme (0,9 à 1,1) ; 0 en retard. Moins de 10 crédits achetés, facturé à l'usage, compte AI, ou pas de dates de contrat (sous 90 %) : remplacé par la ligne suivante |
-| Nouveaux inscrits sur 90 jours (seulement si les crédits ne sont pas comparables) | 30 à partir de +20 % des inscrits d'avant, 20 à partir de +10 %, 8 en dessous, 0 si personne. Moins de 10 inscrits avant les 90 jours : non mesuré |
-| **Demande** : expansion évoquée par le client | 25 si demande ferme (plus de places, nouvelle population, entité ou pays, nouveau programme, demande de proposition), 12 si piste au conditionnel ou simple intérêt, 0 si rien dans les échanges lus. Aucun échange sur 90 jours : non mesuré |
-| **Place** : inscrits vs effectif (HubSpot `numberofemployees`) | 25 sous 2 % de l'effectif, 15 sous 10 %, 6 sous 30 %, 0 au-delà. Effectif inconnu ou < 50 : non mesuré |
-| **Humeur** : relation (ton du client dans les mêmes échanges) | 10 positif, 4 neutre, 0 négatif. Même jugement que le ton du §2 |
-| **Humeur** : notes des sessions | 10 à partir de 4,8, 6 à partir de 4,5, 0 en dessous (compte 100 % AI : 4,5 et 4,2). Même note que le pilier Satisfaction (§4). Moins de 10 avis : non mesuré |
+### Relation (50) : la lecture approfondie
+
+`readRelationship` (lib/clients/relationship-read.ts, Sonnet), un appel à part du juge de ton du §2 :
+celui-ci compte dans le health et ne lit que la fin de 3 meetings. Matière : les 6 derniers meetings
+des 6 derniers mois en transcript entier (36 000 caractères par meeting, 110 000 en tout, début et fin
+gardés si ça dépasse), les 12 derniers emails du client, 6 au moins venus d'autres
+domaines s'il y en a (filiales du client, dont l'IA écarte les coachs et partenaires), et 5 des nôtres
+pour le contexte.
+
+| Critère (noté de 0 à 4) | Points | Question |
+|---|---|---|
+| Wants more than today | 18 | Le client veut-il acheter plus que son périmètre actuel ? |
+| Openings outside the current scope | 12 | D'autres équipes, entités, décideurs ou entreprises entrent-ils dans la conversation ? |
+| Convinced of the value | 8 | Cite-t-il des bénéfices concrets, les défend-il en interne ? |
+| Drives the relationship | 7 | Prend-il des initiatives, se projette-t-il avec des étapes datées ? |
+| Budget and decision maker | 5 | Peut-il acheter davantage à Coachello ? |
+| Frein dit par le client | -5 ou -15 | -5 surmontable, -15 budget coupé, arrêt annoncé, sponsor parti sans relais |
+
+Points d'un critère = maximum x note / 4. **Le code décide** (`settleRead`) :
+
+- une note au-dessus de 0 exige un extrait retrouvé **mot pour mot** dans l'échange, et pas dit par une
+  personne de Coachello ; sinon l'IA est relancée une fois, puis le critère n'est pas mesuré (la note
+  se fait sur les autres, ramenée sur 50) ;
+- une expansion au conditionnel ("on pourrait", "maybe"...) est plafonnée à 2.
+
+Relue seulement quand un échange est nouveau. En échec, la lecture précédente reste. Stockée dans
+`clients.health.relationship_read`, sans effet sur le health. Changer un poids ne demande pas de
+relire ; changer les critères demande d'augmenter `READ_VERSION` (tous les comptes sont relus une fois).
+Coût mesuré : environ 0,12 $ par lecture. Stabilité mesurée sur 8 comptes lus deux fois : 0 à 3 points
+d'écart sur le Potentiel pour 7 comptes, 9 pour le dernier, même niveau partout.
+
+**Lecture provisoire**, tant que la fiche n'a pas été relue : ton sur 20, plus 30 si l'ancienne lecture
+(2026-12-22) avait une expansion demandée, 15 si elle était évoquée. L'écran dit "Quick read, provisional".
+
+### Usage (30)
+
+| Mesure | Points | Tous les points à | Repli si la mesure manque |
+|---|---|---|---|
+| Crédits utilisés vs achetés | 12 | 90 % utilisés, ou projetés en fin de contrat | Nouveaux inscrits sur 90 jours, tous les points à +20 % (10 inscrits d'avant au moins) |
+| Users démarrés | 12 | 80 % des inscrits d'il y a plus de 30 jours (5 au moins) | Onboarding terminé, 80 % |
+| Sessions par user démarré | 6 | Même cible que Retention (§3), 10 démarrés au moins | Arrêts après une session |
+
+Barème linéaire. Les crédits ne sont pas mesurés sous 10 achetés, sur un compte facturé à l'usage ou
+100 % AI, ou quand moins de 25 % du contrat est écoulé et moins de 50 % utilisé. Si le repli manque
+aussi, les points vont aux autres mesures : le bloc pèse toujours 30.
+
+### Notes des sessions (10) et effectif (10)
+
+Notes : 10 à partir de 4,8, 6 à partir de 4,5, 0 en dessous (compte 100 % AI : 4,5 et 4,2), même note
+que le §4, 10 avis au moins. Effectif : inscrits vs `numberofemployees` de HubSpot, 10 sous 2 %, 6 sous
+10 %, 3 sous 30 %, 0 au-delà ; inconnu ou moins de 50 : non mesuré. Les inscrits sont le plus grand des
+deux types (human, AI), jamais leur somme.
 
 Niveau : **High** à partir de 60, **Medium** de 30 à 59, **Low** sous 30.
 
-Les inscrits comparés à l'effectif sont le plus grand des deux types (human, AI), jamais leur somme.
-
-**Expansion** (2026-12-22, demande d'Arthur : un grand compte facturé à l'usage était à 100 sur la
-taille, la croissance des inscrits et les notes, sans rien sur ce que dit le client). Lue par le même
-appel que le ton (`judgeRecentTone`, lib/clients/health-summary.ts, **Sonnet** depuis le même jour :
-Haiku prenait un conditionnel pour une demande et changeait d'avis d'un passage à l'autre). L'IA
-relève jusqu'à 3 passages avec qui parle, leur type et s'ils sont fermes ; **le code décide** :
-
-- seuls comptent les passages **du client**, d'un type d'expansion (places, population, programme,
-  demande de proposition) ; pas l'usage de ce qui est déjà acheté, un renouvellement à l'identique,
-  l'ajout d'un coach, un webinar ;
-- chaque passage doit se retrouver **mot pour mot** dans l'échange lu (`proveInExchanges`) :
-  introuvable, l'IA est relancée une fois, puis l'expansion n'est pas notée ;
-- un passage au conditionnel ("peut-être", "on pourrait", "could", "maybe"...) n'est jamais ferme.
-
-Relue seulement quand un échange est nouveau. Un jugement d'avant ce champ est relu une fois pour
-l'expansion seule, le ton gardé tel quel : le health ne bouge pas. Le potentiel suit au refresh de la
-fiche (`refreshPotential`, lib/platform/sync.ts, sans appel) et à chaque recalcul de l'usage (nuit,
-lundi, Refresh usage).
-
-Historique : le deal d'expansion HubSpot (25 points) a été retiré le 2026-12-21 (aucun deal ouvert sur
-les 37 comptes calculés). Le même jour, les nouveaux inscrits ont pris la place des crédits quand
-ceux-ci ne sont pas comparables. Le 2026-12-22, la relation (expansion 25, ton 10) entre dans le
-score, les autres signaux passent sur 100 (30 / 25 / 10 au lieu de 40 / 35 / 15). Règles :
-`POTENTIAL_RULES`, lib/clients/adoption-types.ts ; calcul `potentialOf`, lib/clients/adoption.ts.
+Historique : deal d'expansion HubSpot retiré le 2026-12-21 (aucun deal ouvert sur les 37 comptes) ;
+expansion (25) et ton (10) ajoutés le 2026-12-22, lus par le juge de ton ; remplacés le 2026-12-28 par
+la lecture approfondie. Règles : `POTENTIAL_RULES`, lib/clients/adoption-types.ts ; calcul
+`potentialOf`, lib/clients/adoption.ts.
 
 ## 7. Alertes
 

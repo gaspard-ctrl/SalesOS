@@ -10,6 +10,7 @@ import type {
   HealthRuleTier,
   HealthSignal,
   HealthTone,
+  RelationshipRead,
   ClientFieldValue,
   InsightAction,
   Insights,
@@ -119,6 +120,8 @@ export type HealthInputs = {
   // null = rien à juger (aucun meeting récent) ou jugement en échec (toneError).
   tone: HealthTone | null;
   toneError?: string | null;
+  // Portée par le health pour le Potentiel, sans effet sur le score.
+  relationshipRead?: RelationshipRead | null;
 };
 
 // Meeting HubSpot qui n'a pas eu lieu : ni un contact, ni une activité.
@@ -472,6 +475,7 @@ export function computeHealth(ctx: ClientEnrichmentContext, previousScore: numbe
     },
     data_gaps: dataGaps,
     tone: inputs.tone,
+    relationship_read: inputs.relationshipRead ?? null,
     computed_at: new Date(now).toISOString(),
     trend,
     last_contact_at: signals.lastContact ? new Date(signals.lastContact.t).toISOString() : null,

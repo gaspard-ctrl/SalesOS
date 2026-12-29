@@ -54,6 +54,7 @@ const CATALOG: Record<string, Entry> = {
   clients_coach_brief: { group: "Clients", label: "Coach brief", description: "Brief for the coaches of an account" },
   clients_health_summary: { group: "Clients", label: "Health summary", description: "One-paragraph health summary of an account" },
   clients_health_tone: { group: "Clients", label: "Health tone", description: "Tone of the recent exchanges, used by the health score" },
+  clients_relationship_read: { group: "Clients", label: "Relationship read", description: "In-depth read of the meetings and emails of an account, half of the Potential score" },
   clients_deal_recap: { group: "Clients", label: "Deal recap", description: "How the deal was signed: pain, objections, promises, onboarding risks" },
   clients_news_rank: { group: "Clients", label: "News ranking", description: "Ranking of the news found about an account (enrichment)" },
   clients_refresh_news_rank: { group: "Clients", label: "News ranking (refresh)", description: "Ranking of the news found about an account (refresh)" },

@@ -617,8 +617,8 @@ export async function recomputeClient(
 }
 
 /**
- * Potentiel recalculé après le refresh d'une fiche : le ton et l'expansion
- * viennent d'être relus, le score suit sans attendre la nuit. Usage relu juste
+ * Potentiel recalculé après le refresh d'une fiche : la relation avec le client
+ * vient d'être relue, le score suit sans attendre la nuit. Usage relu juste
  * avant l'écriture (le lot du lundi peut tourner en même temps), aucun appel
  * plateforme ni IA. Rien n'est écrit si le potentiel ne change pas.
  */

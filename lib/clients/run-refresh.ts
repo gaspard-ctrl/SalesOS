@@ -34,6 +34,7 @@ import { getCutoverSetting } from "../hubspot/cutover";
 import type { ClientAdoption } from "./adoption-types";
 import { loadAdoptionMode } from "../platform/mode";
 import { generateHealthSummary, judgeRecentTone } from "./health-summary";
+import { readRelationship } from "./relationship-read";
 import { refreshPotential } from "@/lib/platform/sync";
 import { generateInsightsAI, keepOrFallbackInsights } from "./insights-ai";
 import { resolveContractEnd } from "./lifecycle";
@@ -610,17 +611,27 @@ export async function runClientRefresh(
       },
     );
 
-    const [freshNews, billing, suggestions, coachBrief, toneRes, recapPain] = await Promise.all([
+    const previousRead = removedIds.size > 0 ? null : row.health?.relationship_read ?? null;
+    // Lecture approfondie de la relation (moitié du Potentiel, hors health). Un
+    // échec n'arrête rien : la lecture précédente reste.
+    const relationshipPromise = readRelationship(ctx, userId, previousRead).catch((e) => {
+      console.warn(`[clients/refresh/${clientId}] relationship read failed:`, e instanceof Error ? e.message : e);
+      return previousRead;
+    });
+
+    const [freshNews, billing, suggestions, coachBrief, toneRes, recapPain, relationshipRead] = await Promise.all([
       newsPromise,
       billingPromise,
       suggestionsPromise,
       briefPromise,
       tonePromise,
       painPromise,
+      relationshipPromise,
     ]);
     if (suggestionsPrompt) aiSteps.push("hubspot_suggestions");
     if (briefOutdated && !briefEditedByHand) aiSteps.push("coach_brief");
     if (toneRes.error || (toneRes.tone && toneRes.tone !== previousTone)) aiSteps.push("tone");
+    if (relationshipRead && relationshipRead !== previousRead) aiSteps.push("relationship");
     if (triggered && row.deal_recap && !row.deal_recap.pain) aiSteps.push("recap_pain");
     if (recapPain && row.deal_recap) {
       // Part de la timeline déjà filtrée plus haut (meeting retiré), s'il y en a une.
@@ -700,6 +711,7 @@ export async function runClientRefresh(
         news: newsForInsights,
         tone: toneRes.tone,
         toneError: toneRes.error,
+        relationshipRead,
       }),
       row.adoption ?? null,
       adoptionMode,
@@ -912,7 +924,7 @@ export async function runClientRefresh(
     const { error: updateErr } = await db.from("clients").update(updatePayload).eq("id", clientId);
     if (updateErr) throw new Error(`refresh update failed: ${updateErr.message}`);
 
-    // Potentiel : ton et expansion relus, le score suit (usage stocké, sans appel).
+    // Potentiel : relation relue, le score suit (usage stocké, sans appel).
     await refreshPotential(clientId).catch((e) => console.warn(`[clients/refresh/${clientId}] potential failed:`, e instanceof Error ? e.message : e));
 
     return { ok: true, report };

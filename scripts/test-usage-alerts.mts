@@ -4,11 +4,11 @@
 //   2. rejeu des comptes reliés depuis les snapshots stockés : alertes
 //      déclenchées, et scores comparés à ceux en base (ils ne doivent pas bouger).
 //
-// Usage : node --env-file=.env.local --no-warnings --import ./scripts/ts-hooks/register.mjs scripts/test-usage-alerts.mts [--bounds] [--potential]
+// Usage : npx --yes tsx --env-file=.env.local scripts/test-usage-alerts.mts [--bounds] [--potential]
 
 import { computeAdoption, relationOf, type AdoptionInput, type SnapshotRow } from "@/lib/clients/adoption";
 import { bySeverity, type AdoptionHubspot, type ClientAdoption, type Criterion, type Potential } from "@/lib/clients/adoption-types";
-import type { HealthTone } from "@/lib/clients/types";
+import type { HealthTone, RelationshipRead } from "@/lib/clients/types";
 
 const today = "2026-12-21";
 let failed = 0;
@@ -85,53 +85,58 @@ check("4 avis = non vérifié", level(rated(3, 4), "low_rating"), "skipped");
 check("note AI 4,19 = warn", level(rated(4.19, 5, 4.19, true), "low_rating"), "warn");
 check("note AI 3,79 = high", level(rated(3.79, 5, 3.79, true), "low_rating"), "high");
 check("baisse de 0,3 = warn", level(rated(4.6, 10, 4.9), "rating_drop"), "warn");
+// Potentiel (2026-12-28) : relation 50, usage 30, notes 10, effectif 10.
+const sig = (p: Potential, key: string) => {
+  const x = p.signals.find((k) => k.key === key);
+  return x ? `${x.points ?? "-"}/${x.max}` : "absent";
+};
 const potSat = (a: ClientAdoption) => a.potential.signals.find((x) => x.key === "satisfaction")?.points ?? null;
-check("potentiel : note 4,8 = 10", potSat(rated(4.8, 10)), 10);
-check("potentiel : note 4,79 = 6", potSat(rated(4.79, 10)), 6);
-check("potentiel : note 4,49 = 0", potSat(rated(4.49, 10)), 0);
-check("potentiel : 9 avis = non mesuré", potSat(rated(5, 9)), null);
-check("potentiel : note AI 4,5 = 10", potSat(rated(4.5, 10, 4.5, true)), 10);
-check("potentiel : note AI 4,19 = 0", potSat(rated(4.19, 10, 4.19, true)), 0);
-const first = (a: ClientAdoption) => `${a.potential.signals[0].key} ${a.potential.signals[0].points ?? "-"}`;
-const growth = (before: number, recent: number, extra: Kpi = {}, over: Partial<AdoptionInput> = {}) =>
-  run([kpi("all", { total_users: before + recent, users_with_atleast_a_session: before, ...extra }), kpi("d90", { total_users: recent, users_with_atleast_a_session: 0 })], over);
-check("potentiel : 5 signaux, 100 points", rated(5, 10).potential.signals.map((x) => `${x.key} ${x.max}`), ["new_users 30", "expansion 25", "headcount 25", "relationship 10", "satisfaction 10"]);
-check("potentiel : +20 % d'inscrits = 30", first(growth(50, 10)), "new_users 30");
-check("potentiel : +18 % d'inscrits = 20", first(growth(50, 9)), "new_users 20");
-check("potentiel : +10 % d'inscrits = 20", first(growth(50, 5)), "new_users 20");
-check("potentiel : +8 % d'inscrits = 8", first(growth(50, 4)), "new_users 8");
-check("potentiel : personne en 90 jours = 0", first(growth(50, 0)), "new_users 0");
-check("potentiel : 9 inscrits avant = non mesuré", first(growth(9, 9)), "new_users -");
-check("potentiel : 9 crédits sur 9 = nouveaux inscrits", first(growth(50, 0, { credits_total: 9, credits_used: 9, credits_remaining: 0 })), "new_users 0");
-check("potentiel : 10 crédits sur 10 = crédits", first(growth(50, 0, { credits_total: 10, credits_used: 10, credits_remaining: 0 })), "consumption 30");
-check("potentiel : crédits datés = crédits", first(credits(24, ...half)), "consumption 0");
-check("potentiel : 60 % sans dates = nouveaux inscrits", first(growth(50, 10, { credits_total: 100, credits_used: 60, credits_remaining: 40 })), "new_users 30");
+check("potentiel : note 4,8 = 10, 4,79 = 6, 4,49 = 0, 9 avis = non mesuré", [potSat(rated(4.8, 10)), potSat(rated(4.79, 10)), potSat(rated(4.49, 10)), potSat(rated(5, 9))], [10, 6, 0, null]);
+check("potentiel : note AI 4,5 = 10, 4,19 = 0", [potSat(rated(4.5, 10, 4.5, true)), potSat(rated(4.19, 10, 4.19, true))], [10, 0]);
 
-// Relation avec le client (2026-12-22) : ton et expansion du dernier refresh.
-const tone = (label: "positive" | "neutral" | "negative", expansion?: HealthTone["expansion"]): HealthTone => ({
-  label, score: label === "positive" ? 80 : label === "neutral" ? 60 : 30, reason: "Test", meetings: [{ recording_id: "r1", title: "QBR", date: "2026-12-10T10:00:00Z" }], ...(expansion !== undefined ? { expansion } : {}),
-});
-const exp = (level: "explicit" | "hint" | "none"): HealthTone["expansion"] => ({ level, summary: level === "none" ? null : "Roll out to the sales managers", quote: level === "none" ? null : "on aimerait l'ouvrir aux managers commerciaux", source: level === "none" ? null : { kind: "meeting", date: "2026-12-10T10:00:00Z", title: "QBR" } });
 const big: AdoptionHubspot = { contract_start: null, contract_end: null, employees: 25000, fetched_at: `${today}T03:00:00Z` };
-const pot = (relation: AdoptionInput["relation"], over: Partial<AdoptionInput> = {}) => growth(25, 35, {}, { hubspot: big, relation, ...over }).potential;
-const pts = (p: Potential, key: string) => p.signals.find((x) => x.key === key)?.points ?? null;
-check("potentiel : expansion demandée = 25", pts(pot({ tone: tone("positive", exp("explicit")) }), "expansion"), 25);
-check("potentiel : intérêt seulement = 12", pts(pot({ tone: tone("positive", exp("hint")) }), "expansion"), 12);
-check("potentiel : aucune expansion = 0", pts(pot({ tone: tone("positive", exp("none")) }), "expansion"), 0);
-check("potentiel : extrait non prouvé = non mesuré", pts(pot({ tone: tone("positive", null) }), "expansion"), null);
-check("potentiel : ancien jugement = non mesuré", pts(pot({ tone: tone("positive") }), "expansion"), null);
-check("potentiel : ton positif 10, neutre 4, négatif 0", ["positive", "neutral", "negative"].map((l) => pts(pot({ tone: tone(l as "positive", exp("none")) }), "relationship")), [10, 4, 0]);
-check("potentiel : pas d'échange = relation non mesurée", [pts(pot({ tone: null }), "expansion"), pts(pot({ tone: null }), "relationship")], [null, null]);
-check("potentiel : grand compte, croissance, demande d'expansion, ravi = 100", pot({ tone: tone("positive", exp("explicit")) }).score, 100);
-check("potentiel : même compte sans expansion = 65 / 90 = 72", pot({ tone: tone("positive", exp("none")) }).score, 72);
-check("potentiel : même compte, client négatif sans expansion = 55 / 90 = 61", pot({ tone: tone("negative", exp("none")) }).score, 61);
-check("potentiel : points mesurés", [pot({ tone: tone("positive", exp("none")) }).measured_points, pot({ tone: null }).measured_points], [90, 55]);
-// Taille et notes seules, sans mesure de la demande : pas de score (cas du grand compte à 100 du 2026-12-22).
-const noDemand = growth(5, 3, {}, { hubspot: big, relation: { tone: null } }).potential;
-check("potentiel : sans mesure de la demande = pas de score", [noDemand.score, noDemand.signals.filter((x) => x.status === "scored").map((x) => x.key)], [null, ["headcount"]]);
-const sizeAndMood = growth(5, 3, {}, { hubspot: big, relation: { tone: tone("positive") } }).potential;
-check("potentiel : taille + ton sans expansion lue = pas de score", sizeAndMood.score, null);
-check("potentiel : expansion lue suffit comme demande", growth(5, 3, {}, { hubspot: big, relation: { tone: tone("positive", exp("hint")) } }).potential.score, Math.round(((12 + 25 + 10) / 60) * 100));
+const growth = (before: number, recent: number, extra: Kpi = {}, over: Partial<AdoptionInput> = {}) =>
+  run([kpi("all", { total_users: before + recent, users_with_atleast_a_session: before, ...extra }), kpi("d90", { total_users: recent, users_with_atleast_a_session: 0 })], over).potential;
+const pack = (total: number, used: number): Kpi => ({ credits_total: total, credits_used: used, credits_remaining: total - used });
+check("usage : 90 % des crédits, tous démarrés = 15 + 15 (sessions absentes)", [sig(growth(50, 0, pack(100, 90)), "consumption"), sig(growth(50, 0, pack(100, 90)), "started")], ["15/15", "15/15"]);
+check("usage : 45 % des crédits sans dates = la moitié", sig(growth(50, 0, pack(100, 45)), "consumption"), "8/15");
+check("usage : 24 % utilisés à mi-contrat = projection 48 %", sig(credits(24, ...half).potential, "consumption"), "8/15");
+check("usage : contrat à peine entamé = repli nouveaux inscrits", sig(credits(1, "2026-12-01", "2027-12-01").potential, "consumption"), "-/0");
+check("usage : sans crédits, +20 % d'inscrits = tout", sig(growth(50, 10), "new_users"), "15/15");
+check("usage : sans crédits, +10 % = la moitié", sig(growth(50, 5), "new_users"), "8/15");
+check("usage : 9 crédits sur 9 = repli", sig(growth(50, 0, pack(9, 9)), "new_users"), "0/15");
+check("usage : ni crédits ni base = 30 points sur les démarrés", sig(growth(9, 0), "started"), "30/30");
+const deep = growth(50, 0, { ...pack(100, 90), avg_sessions_per_started_user: 4.8 });
+check("usage : trois mesures = 12 / 12 / 6", ["consumption", "started", "depth"].map((k) => sig(deep, k)), ["12/12", "12/12", "6/6"]);
+const fresh = run([kpi("all", { total_users: 20, users_with_atleast_a_session: 1, onboarding_completed: 8 }), kpi("d30", { total_users: 18, users_with_atleast_a_session: 1 })]).potential;
+check("usage : tous inscrits depuis moins de 30 jours = onboarding", sig(fresh, "onboarded"), "15/30");
+check("usage : aucun inscrit = bloc non mesuré, 12 / 12 / 6 affichés", ["consumption", "started", "depth"].map((k) => sig(run([]).potential, k)), ["-/12", "-/12", "-/6"]);
+
+const read = (levels: Array<number | null>, blocker: "soft" | "hard" | null = null): RelationshipRead => ({
+  version: 1, read_at: `${today}T10:00:00Z`, summary: "Test", meetings: ["r1"], emails: [],
+  criteria: (["expansion", "openings", "value", "momentum", "means"] as const).map((key, i) => ({ key, level: levels[i], reason: "Test", quote: null, source: null })),
+  blocker: blocker ? { level: blocker, reason: "Test", quote: null, source: null } : null,
+});
+const rel = (r: RelationshipRead | null, tone: HealthTone | null = null) => growth(50, 10, { avg_sessions_per_started_user: 4.8 }, { hubspot: big, relation: { read: r, tone } });
+check("relation : 4 partout = 50, 0 partout = 0", [sig(rel(read([4, 4, 4, 4, 4])), "relationship"), sig(rel(read([0, 0, 0, 0, 0])), "relationship")], ["50/50", "0/50"]);
+check("relation : 2 partout = 26 (arrondis par critère)", sig(rel(read([2, 2, 2, 2, 2])), "relationship"), "26/50");
+check("relation : frein -5 et -15, jamais sous 0", [sig(rel(read([4, 4, 4, 4, 4], "soft")), "relationship"), sig(rel(read([4, 4, 4, 4, 4], "hard")), "relationship"), sig(rel(read([0, 0, 0, 1, 0], "hard")), "relationship")], ["45/50", "35/50", "0/50"]);
+check("relation : critère sans preuve = noté sur les autres", sig(rel(read([null, 4, 4, 4, 4])), "relationship"), "50/50");
+const tone = (score: number, level?: "explicit" | "hint" | "none"): HealthTone => ({ label: "positive", score, reason: "Test", meetings: [], ...(level ? { expansion: { level, summary: null, quote: null } } : {}) });
+check("lecture provisoire : ton 80 = 16, + 30 demandée, + 15 évoquée", (["explicit", "hint", "none"] as const).map((l) => sig(rel(null, tone(80, l)), "relationship")), ["46/50", "31/50", "16/50"]);
+check("lecture approfondie prioritaire sur la provisoire", sig(rel(read([0, 0, 0, 0, 0]), tone(80, "explicit")), "relationship"), "0/50");
+check("sans lecture de la relation = pas de score", [rel(null).score, rel(null, tone(80)).score], [null, null]);
+check("total : 26 + 30 + 10 sur 90 points mesurés = 73", [rel(read([2, 2, 2, 2, 2])).score, rel(read([2, 2, 2, 2, 2])).measured_points], [73, 90]);
+
+// Preuves de la lecture approfondie, décidées en code (settleRead).
+const { settleRead } = await import("@/lib/clients/relationship-read");
+const src = [{ kind: "meeting" as const, date: null, title: null, url: null, internal: ["julie martin"], text: "00:10 Julie Martin: vous pourriez ouvrir le programme aux managers italiens\n00:20 Anna Rossi: on aimerait l'ouvrir aux managers italiens en mars\n00:30 Anna Rossi: on pourrait peut-être parler aux équipes espagnoles" }];
+const lvl = (quote: string, level: number, key = "expansion") => settleRead({ [key]: { quote, level, reason: "Test" } }, src).criteria.find((c) => c.key === key)?.level;
+check("preuve : extrait du client = note gardée", lvl("on aimerait l'ouvrir aux managers italiens en mars", 4), 4);
+check("preuve : dit par Coachello = refusé", lvl("vous pourriez ouvrir le programme aux managers italiens", 4), null);
+check("preuve : extrait inventé = refusé", lvl("nous voulons deux cents licences de plus", 4), null);
+check("preuve : conditionnel = expansion plafonnée à 2, pas les ouvertures", [lvl("on pourrait peut-être parler aux équipes espagnoles", 4), lvl("on pourrait peut-être parler aux équipes espagnoles", 4, "openings")], [2, 4]);
+check("preuve : note absente = non mesuré, 0 sans extrait = 0", [settleRead({}, src).criteria[0].level, lvl("", 0)], [null, 0]);
 check("aucune ligne en attente de la plateforme", run(cohort(100, 70)).criteria.filter((c) => c.status === "needs_data").length, 0);
 check("vérifications futures absentes", ["low_recent_activity", "no_session_21d", "credits_expiring", "early_dropoff", "negative_comments", "ai_builder_demand", "not_started_30d"].map((k) => level(run(cohort(100, 70)), k)).every((x) => x === "absent"), true);
 

@@ -289,10 +289,11 @@ export function PillarTip({ pillar, health, adoption }: { pillar: HealthPillar; 
 
 export function PotentialTip({ potential }: { potential: Potential }) {
   const R = POTENTIAL_RULES;
+  const C = R.relationship.criteria;
   const hc = R.headcount.tiers;
   return (
     <>
-      <TipTitle sub="Room to grow on the account, outside the health score. Points earned over the points of the signals we can measure: 2 signals at least, one of them on demand (consumption, new users or expansion raised).">
+      <TipTitle sub={`Room to grow on the account, outside the health score: relationship ${R.max.relationship}, usage ${R.max.usage}, session ratings ${R.max.satisfaction}, headcount ${R.max.headcount}. A block without data is left out of the total, but there is no score without the relationship.`}>
         Potential: {potential.score ?? "not scored"}
         {potential.level ? ` (${potential.level})` : ""}
         {potential.measured_points != null && potential.total_points ? `, measured on ${potential.measured_points} of ${potential.total_points} points` : ""}
@@ -307,30 +308,37 @@ export function PotentialTip({ potential }: { potential: Potential }) {
                 {s.points}/{s.max}
               </Num>
             ) : (
-              <span style={{ fontSize: 11, fontWeight: 600, color: COLORS.ink3 }}>{s.status === "needs_data" ? "Needs platform data" : "Not measured"}</span>
+              <span style={{ fontSize: 11, fontWeight: 600, color: COLORS.ink3 }}>Not measured</span>
             )}
           </div>
-          <Muted>
-            {s.detail}
-            {s.note ? ` ${s.note}` : ""}
-          </Muted>
+          {s.parts?.length ? (
+            s.parts.map((p) => (
+              <div key={p.key} style={{ display: "flex", gap: 8, fontSize: 12, color: COLORS.ink2, paddingTop: 2 }}>
+                <span style={{ flex: 1 }}>{p.label}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums" }}>{p.points === null ? "Not proven" : p.max ? `${p.points}/${p.max}` : p.points}</span>
+              </div>
+            ))
+          ) : (
+            <Muted>
+              {s.detail}
+              {s.note ? ` ${s.note}` : ""}
+            </Muted>
+          )}
         </div>
       ))}
       <Muted style={{ marginTop: 6 }}>
-        Consumption ({R.max.consumption}): {R.consumption.full} if 90% of credits are used or projected over 100%, {R.consumption.ahead} ahead of pace, {R.consumption.on_pace} on pace. Under {R.min_credits} credits
-        purchased, or when credits cannot be compared with the contract, new users in 90 days count instead: {R.new_users.points.full} from +{R.new_users.full}%, {R.new_users.points.good} from +{R.new_users.good}%,{" "}
-        {R.new_users.points.some} below, 0 if nobody joined.
+        Relationship: AI reads the meetings and emails of the last 6 months and rates five criteria from 0 to 4 (wants more {C.expansion}, openings {C.openings}, value {C.value}, drive {C.momentum}, budget {C.means}). Each
+        rating needs a client quote checked word for word. A blocker takes off {R.relationship.blocker.soft} to {R.relationship.blocker.hard} points.
       </Muted>
       <Muted style={{ marginTop: 4 }}>
-        Expansion raised ({R.max.expansion}): read by AI in the client&apos;s meetings and emails of the last 90 days, with a word-for-word quote checked in the exchange. {R.expansion.explicit} if the client asks for
-        or plans more (new population, entity, country, seats, cohort), {R.expansion.hint} for interest only. Renewing the same scope does not count.
+        Usage: credits used {R.usage.consumption} (full at {R.consumption.full}% used or projected; else new users in 90 days, full at +{R.new_users.full}%), started users {R.usage.started} (full at {R.started.full}%; else
+        onboarding finished), sessions per user {R.usage.depth} (else users who stopped after one). A missing measure gives its points to the others.
       </Muted>
       <Muted style={{ marginTop: 4 }}>
-        Headcount ({R.max.headcount}): {hc[0].points} below {hc[0].under}% of employees enrolled, {hc[1].points} below {hc[1].under}%, {hc[2].points} below {hc[2].under}%. Client relationship ({R.max.relationship}):
-        tone of the same exchanges, {R.relationship.positive} positive, {R.relationship.neutral} neutral, 0 negative. Session ratings ({R.max.satisfaction}): {R.rating.points.full} from {R.rating.human.full} / 5,{" "}
-        {R.rating.points.good} from {R.rating.human.good} (AI ratings: {R.rating.ai.full} and {R.rating.ai.good}), 10 ratings at least.
+        Ratings: {R.rating.points.full} from {R.rating.human.full} / 5, {R.rating.points.good} from {R.rating.human.good} (AI: {R.rating.ai.full} and {R.rating.ai.good}), 10 ratings at least. Headcount: {hc[0].points} below{" "}
+        {hc[0].under}% of employees enrolled, {hc[1].points} below {hc[1].under}%, {hc[2].points} below {hc[2].under}%.
       </Muted>
-      <Muted style={{ marginTop: 4 }}>High 60 or more, Medium 30 to 59, Low below 30. Exchanges are read at each refresh of the client file, usage every night.</Muted>
+      <Muted style={{ marginTop: 4 }}>High 60 or more, Medium 30 to 59, Low below 30.</Muted>
     </>
   );
 }

@@ -23,6 +23,8 @@ export type ClientExchange = {
   title: string | null;
   // Côté client : expéditeur de l'email reçu, participants du meeting.
   who: string | null;
+  // Adresse de l'expéditeur (emails) : filiale du client ou prestataire ?
+  from?: string | null;
   content: string; // "" = rien de lisible
 };
 
@@ -57,7 +59,7 @@ export function engagementContent(e: DealEngagementSnapshot, maxChars: number): 
   );
 }
 
-export function listClientExchanges(ctx: ClientEnrichmentContext, now = Date.now()): ClientExchange[] {
+export function listClientExchanges(ctx: ClientEnrichmentContext, now = Date.now(), maxChars = 900): ClientExchange[] {
   const names = new Map<string, string>();
   for (const c of ctx.deal?.contacts ?? []) {
     const name = [c.firstname, c.lastname].filter(Boolean).join(" ").trim();
@@ -110,7 +112,8 @@ export function listClientExchanges(ctx: ClientEnrichmentContext, now = Date.now
       kind: e.type !== "email" ? e.type : e.direction !== "in" ? "email_out" : isThirdParty(e.from_email) ? "email_third" : "email_in",
       title: e.title,
       who: e.type === "email" ? nameOf(e.from_email) : null,
-      content: engagementContent(e, 900),
+      from: e.type === "email" ? e.from_email ?? null : null,
+      content: engagementContent(e, maxChars),
     });
   }
   return out.sort((a, b) => b.t - a.t);

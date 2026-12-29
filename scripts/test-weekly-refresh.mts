@@ -34,6 +34,7 @@ const CANNED: Record<string, unknown> = {
   health_sentence: { sentence: "Test summary." },
   client_insights: { actions: [{ title: "Test action", why: "Test", owner: "CS", due: "this_week", priority: "medium", source: { kind: "fiche" } }], highlights: [], watch_points: [] },
   meeting_tone: { label: "positive", score: 80, reason: "Test tone." },
+  relationship_read: { ...Object.fromEntries(["expansion", "openings", "value", "momentum", "means"].map((k) => [k, { quote: "", reason: "Test.", level: 0 }])), blocker: { quote: "", reason: "", level: "none" }, summary: "Test read." },
   rank_news: { items: [{ index: 0, category: "other", importance: "low", keep: false }, { index: 1, category: "expansion", importance: "medium", keep: true, why_it_matters: "Test." }] },
 };
 

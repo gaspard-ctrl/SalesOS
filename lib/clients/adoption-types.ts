@@ -12,7 +12,7 @@
 
 import type { CoachingType, RatingsSummary, UsageCounts } from "@/lib/platform/normalize";
 import type { WindowBounds, WindowKey } from "@/lib/platform/windows";
-import type { HealthTone } from "./types";
+import type { HealthTone, RelationshipCriterionKey, RelationshipRead } from "./types";
 
 export const HEALTH_WEIGHTS = { relationship: 0.4, usage: 0.4, satisfaction: 0.2 } as const;
 export type HealthPillarKey = keyof typeof HEALTH_WEIGHTS;
@@ -118,42 +118,67 @@ export function bySeverity(a: { severity: AlertSeverity }, b: { severity: AlertS
   return SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
 }
 
-// Score Potentiel (Arthur, 2026-12-21 ; relation avec le client ajoutée le
-// 2026-12-22). Une seule source pour le calcul (potentialOf dans adoption.ts)
-// et les textes. Doc : health-score.md §6. 100 points :
-//   la demande  : consommation (ou nouveaux inscrits) 30, expansion évoquée 25 ;
-//   la place    : inscrits vs effectif 25 ;
-//   l'humeur    : ton des échanges 10, notes des sessions 10.
-// Sans aucune mesure de la demande, pas de score : la taille et les notes
-// seules donnaient 100 à un compte dont on ne savait rien (cas d'un grand
-// compte facturé à l'usage, 2026-12-22).
+// Score Potentiel. Répartition décidée par Arthur le 2026-12-28 : relation 50,
+// usage 30, notes des sessions 10, effectif 10. Une seule source pour le calcul
+// (potentialOf dans adoption.ts) et les textes. Doc : health-score.md §6.
+// Sans lecture des échanges avec le client, pas de score : la taille et les
+// notes seules donnaient 100 à un compte dont on ne savait rien (2026-12-22).
 export const POTENTIAL_RULES = {
-  max: { consumption: 30, expansion: 25, headcount: 25, relationship: 10, satisfaction: 10 },
-  // Sous ce total acheté, "100 % utilisé" ne veut rien dire (1 crédit sur 1).
-  min_credits: 10,
-  // 90 % utilisés ou projection au-delà de 100 % : full ; rythme >= 1,1 :
-  // ahead ; 0,9 à 1,1 : on_pace.
-  consumption: { full: 30, ahead: 20, on_pace: 8 },
-  // Nouveaux inscrits sur 90 jours, en % des inscrits d'avant. Remplace les
-  // crédits quand ils ne sont pas mesurables, avec les mêmes points.
-  new_users: { full: 20, good: 10, min_base: 10, points: { full: 30, good: 20, some: 8 } },
+  max: { relationship: 50, usage: 30, satisfaction: 10, headcount: 10 },
+  // Critères de la lecture approfondie (relationship-read.ts), niveau 0 à 4 :
+  // points = max x niveau / 4. Un frein dit par le client retire des points.
+  relationship: {
+    criteria: { expansion: 18, openings: 12, value: 8, momentum: 7, means: 5 },
+    blocker: { soft: 5, hard: 15 },
+    // Lecture provisoire (ton + ancienne expansion) tant que la fiche n'a pas
+    // été relue : ton sur 20, expansion demandée 30, évoquée 15.
+    quick: { tone: 20, explicit: 30, hint: 15 },
+  },
+  // Trois mesures. Chacune a un repli ; si le repli manque aussi, ses points
+  // passent aux autres mesures de l'usage.
+  usage: { consumption: 12, started: 12, depth: 6 },
+  // Tous les points à `full` % des crédits utilisés, ou projetés en fin de
+  // contrat. Trop peu de crédits, ou contrat à peine entamé : repli.
+  consumption: { full: 90, min_credits: 10, min_elapsed: 25, early_used: 50 },
+  // Repli de la consommation : nouveaux inscrits sur 90 jours, en % des
+  // inscrits d'avant (tous les points à `full` %).
+  new_users: { full: 20, min_base: 10 },
+  // Users démarrés, sur les inscrits d'il y a plus de 30 jours. Repli :
+  // onboarding terminé.
+  started: { full: 80, min_enrolled: 5 },
   // Inscrits en % de l'effectif HubSpot (le plus grand des types, jamais la somme).
-  headcount: { min_employees: 50, tiers: [{ under: 2, points: 25 }, { under: 10, points: 15 }, { under: 30, points: 6 }] },
-  // Lue par le juge de ton (health-summary.ts), extrait vérifié en code.
-  expansion: { explicit: 25, hint: 12 },
-  // Ton du client dans les échanges des 90 derniers jours (même juge).
-  relationship: { positive: 10, neutral: 4 },
+  headcount: { min_employees: 50, tiers: [{ under: 2, points: 10 }, { under: 10, points: 6 }, { under: 30, points: 3 }] },
   // Note pour tous les points et pour une partie. Les notes AI sont plus
   // basses que celles des sessions humaines.
   rating: { human: { full: 4.8, good: 4.5 }, ai: { full: 4.5, good: 4.2 }, points: { full: 10, good: 6 } },
 } as const;
 
-// Lecture des échanges pour le Potentiel : le ton jugé au dernier refresh de
-// la fiche (clients.health.tone), avec l'expansion.
+export const RELATIONSHIP_LABEL: Record<RelationshipCriterionKey, string> = {
+  expansion: "Wants more than today",
+  openings: "Openings outside the current scope",
+  value: "Convinced of the value",
+  momentum: "Drives the relationship",
+  means: "Budget and decision maker",
+};
+
+// Lecture des échanges pour le Potentiel, faite au dernier refresh de la fiche.
 export type PotentialRelation = {
+  read?: RelationshipRead | null;
   tone: HealthTone | null;
-  // Le juge a échoué au dernier refresh : ni ton ni expansion lisibles.
+  // Le juge a échoué au dernier refresh : pas de lecture provisoire possible.
   tone_failed?: boolean;
+};
+
+/** Détail d'un signal : un critère de la relation, avec sa preuve. */
+export type PotentialPart = {
+  key: string;
+  label: string;
+  points: number | null;
+  max: number;
+  detail: string;
+  quote?: string | null;
+  // "meeting, 8 Dec"
+  source?: string | null;
 };
 
 export type PotentialSignal = {
@@ -167,6 +192,9 @@ export type PotentialSignal = {
   short?: string | null;
   // Précision affichée après le détail (pourquoi les crédits ne comptent pas).
   note?: string | null;
+  parts?: PotentialPart[];
+  // Bloc de la répartition 50 / 30 / 10 / 10. Absent : calcul d'avant le 2026-12-28.
+  block?: keyof typeof POTENTIAL_RULES.max;
 };
 export type PotentialLevel = "high" | "medium" | "low";
 export type Potential = {

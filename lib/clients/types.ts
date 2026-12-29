@@ -608,11 +608,10 @@ export type HealthTone = {
   meetings: Array<{ recording_id: string; title: string | null; date: string | null; url?: string | null }>;
   // Emails entrants du client lus avec les meetings (2026-12-11).
   emails?: Array<{ date: string | null; subject: string | null }>;
-  // Expansion évoquée par le client dans ces mêmes échanges, lue par le même
-  // appel (2026-12-22, signal du Potentiel, pas du health). null = l'IA en a vu
-  // une mais son extrait est introuvable mot pour mot : non noté. Absent =
-  // jugement d'avant ce champ, relu une fois au prochain refresh (le ton, lui,
-  // ne bouge pas).
+  // ANCIEN (2026-12-22 au 2026-12-28) : expansion lue par le même appel que le
+  // ton. N'est plus écrite (cf. RelationshipRead) ; sert de lecture provisoire du
+  // Potentiel tant que la fiche n'a pas eu sa lecture approfondie. null = l'IA en a vu
+  // une mais son extrait est introuvable mot pour mot : non noté.
   expansion?: ToneExpansion | null;
 };
 export type ToneExpansion = {
@@ -625,6 +624,31 @@ export type ToneExpansion = {
   // Extrait mot pour mot, vérifié en code dans l'échange cité.
   quote: string | null;
   source?: { kind: "meeting" | "email"; date: string | null; title: string | null; url?: string | null } | null;
+};
+// Lecture approfondie de la relation (lib/clients/relationship-read.ts,
+// 2026-12-28) : la moitié du Potentiel, hors health.
+export type RelationshipCriterionKey = "expansion" | "openings" | "value" | "momentum" | "means";
+export type RelationshipProof = {
+  // Extrait du client, vérifié mot pour mot en code dans l'échange cité.
+  quote: string | null;
+  source: { kind: "meeting" | "email"; date: string | null; title: string | null; url?: string | null } | null;
+};
+export type RelationshipCriterion = RelationshipProof & {
+  key: RelationshipCriterionKey;
+  // 0 à 4. null = l'IA n'a pas pu le prouver par un extrait : non mesuré.
+  level: number | null;
+  reason: string;
+};
+export type RelationshipRead = {
+  version: number;
+  read_at: string;
+  summary: string;
+  criteria: RelationshipCriterion[];
+  // Ce qui empêche le compte de grandir, dit par le client : retire des points.
+  blocker: (RelationshipProof & { level: "soft" | "hard"; reason: string }) | null;
+  // Échanges déjà lus : rien de nouveau = pas de nouvel appel IA.
+  meetings: string[];
+  emails: string[];
 };
 // Pilier du health composé (lib/clients/health-compose.ts) : Relationship (le
 // score des 6 signaux ci-dessus), Usage (Activation + Retention) et
@@ -675,6 +699,8 @@ export type Health = HealthSnapshot & {
   // les signaux qui en dépendent sont marqués `skipped` et la carte l'affiche.
   data_gaps?: string[];
   tone?: HealthTone | null;
+  // Lecture approfondie des échanges, pour le Potentiel (n'entre pas dans le score).
+  relationship_read?: RelationshipRead | null;
   // Dernier contact connu (engagement HubSpot ou meeting Claap) : tuile "Last
   // touch" de Key dates. null si aucune activité datée.
   last_contact_at?: string | null;

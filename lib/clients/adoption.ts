@@ -16,6 +16,7 @@ import {
   ALERT_RULES,
   NO_PROGRAM_LINK,
   POTENTIAL_RULES,
+  RELATIONSHIP_LABEL,
   USAGE_THEME_WEIGHTS,
   potentialLevel,
   weightedScore,
@@ -26,6 +27,7 @@ import {
   type ConsumptionInfo,
   type Criterion,
   type Potential,
+  type PotentialPart,
   type PotentialRelation,
   type PotentialSignal,
   type RatingsWindow,
@@ -84,7 +86,7 @@ export type AdoptionInput = {
   phase: AccountPhase | null;
   contractEndField?: ClientFieldValue | null;
   hubspot: AdoptionHubspot | null;
-  // Ton et expansion lus au dernier refresh de la fiche (clients.health.tone).
+  // Lecture des échanges au dernier refresh de la fiche (clients.health).
   relation?: PotentialRelation | null;
 };
 
@@ -784,132 +786,196 @@ function criteria(
 const PR = POTENTIAL_RULES;
 const POTENTIAL_TOTAL = Object.values(PR.max).reduce((a, b) => a + b, 0);
 
-// Demande n° 1 : le compte consomme-t-il plus que prévu ? Crédits utilisés face
-// à l'acheté et au contrat ; null + raison si on ne peut pas le dire (facturé à
-// l'usage, AI, trop peu de crédits, pas de dates).
-function creditsSignal(cons: ConsumptionInfo | null, pt: CoachingType): { signal: PotentialSignal } | { reason: string } {
+type UsagePart = { key: string; label: string; ratio: number; detail: string; note?: string | null };
+type Measure = UsagePart | { reason: string };
+type PotentialInput = Pick<ClientAdoption, "consumption" | "usage" | "ratings" | "hubspot" | "primary_type" | "themes">;
+const isMeasured = (m: Measure): m is UsagePart => "ratio" in m;
+
+// Crédits utilisés face à l'acheté. Avec des dates de contrat, la projection à la
+// fin compte aussi (25 % utilisés au quart du contrat, c'est au rythme).
+function creditsMeasure(cons: ConsumptionInfo | null, pt: CoachingType): Measure {
+  const R = PR.consumption;
   const total = cons?.credits_total ?? 0;
   if (!cons || cons.used_pct === null) {
     return { reason: pt === "ai" ? "no credits on AI accounts" : cons?.credits_used ? "billed on use, no purchased total" : "no credits purchased on the platform" };
   }
-  if (total < PR.min_credits) return { reason: `only ${fmtN(total)} credit${total === 1 ? "" : "s"} purchased` };
-  const projected = cons.projected_pct;
-  const scored = (points: number, detail: string) => ({ signal: { key: "consumption", label: "Consumption ahead of the contract", points, max: PR.max.consumption, status: "scored" as const, detail, short: detail } });
-  if (cons.used_pct >= 90) return scored(PR.consumption.full, `${fmtP(cons.used_pct)} of credits used`);
-  if (projected !== null && projected > 100) return scored(PR.consumption.full, `On track to use ${fmtP(projected)} of credits by the end of the contract`);
-  // Sans dates de contrat, 76 % consommés ne disent rien de l'avance.
-  if (cons.pace === null) return { reason: `${fmtP(cons.used_pct)} of credits used, no contract dates to compare with` };
-  if (cons.pace >= 1.1) return scored(PR.consumption.ahead, `Ahead of pace (${cons.pace.toFixed(2)})`);
-  if (cons.pace >= 0.9) return scored(PR.consumption.on_pace, `On pace (${cons.pace.toFixed(2)})`);
-  return scored(0, `Behind pace (${cons.pace.toFixed(2)})`);
+  if (total < R.min_credits) return { reason: `only ${fmtN(total)} credit${total === 1 ? "" : "s"} purchased` };
+  const early = cons.elapsed_pct !== null && cons.elapsed_pct < R.min_elapsed;
+  if (early && cons.used_pct < R.early_used) return { reason: `contract just started (${fmtP(cons.elapsed_pct ?? 0)} elapsed)` };
+  const projected = early ? null : cons.projected_pct;
+  const best = Math.max(cons.used_pct, projected ?? 0);
+  return {
+    key: "consumption",
+    label: "Credits used vs purchased",
+    ratio: clamp(best / R.full, 0, 1),
+    detail: `${fmtP(cons.used_pct)} of ${fmtN(total)} credits used${projected !== null && projected > cons.used_pct ? `, ${fmtP(projected)} projected at the end of the contract` : ""}`,
+  };
 }
 
-// À défaut de crédits mesurables : le compte ajoute-t-il des gens ? Inscrits des
-// 90 derniers jours face à ceux d'avant. Un compte qui démarre (moins de 10
-// inscrits avant) n'est pas mesuré : tous ses inscrits sont nouveaux.
-function newUsersSignal(usage: ClientAdoption["usage"], pt: CoachingType, creditsReason: string): PotentialSignal {
-  const rule = PR.new_users;
-  const base = { key: "new_users", label: "New users in 90 days", max: PR.max.consumption };
-  const why = `Counted instead of credits: ${creditsReason}.`;
+// À défaut de crédits mesurables : le compte ajoute-t-il des gens ? Un compte
+// qui démarre (moins de 10 inscrits avant) n'est pas mesuré : tous ses inscrits
+// sont nouveaux.
+function newUsersMeasure(usage: ClientAdoption["usage"], pt: CoachingType, creditsReason: string): Measure {
   const all = usage[pt]?.all?.usage?.enrolled ?? null;
   const recent = usage[pt]?.d90?.usage?.enrolled ?? null;
-  if (all === null || recent === null) return { ...base, points: null, status: "skipped", detail: "New users not collected yet.", note: why };
+  if (all === null || recent === null) return { reason: `${creditsReason}; new users not collected yet` };
   const before = Math.max(0, all - recent);
-  if (before < rule.min_base) return { ...base, points: null, status: "skipped", detail: `Only ${users(before)} enrolled more than 90 days ago.`, note: why };
+  if (before < PR.new_users.min_base) return { reason: `${creditsReason}; only ${users(before)} enrolled more than 90 days ago` };
   const growth = (recent / before) * 100;
-  const points = growth >= rule.full ? rule.points.full : growth >= rule.good ? rule.points.good : recent > 0 ? rule.points.some : 0;
   return {
-    ...base,
-    points,
-    status: "scored",
-    detail: `${recent ? `${fmtN(recent)} enrolled in 90 days, on top of ${fmtN(before)} (+${fmtP(growth)})` : "Nobody enrolled in 90 days"}.`,
-    short: recent ? `+${fmtN(recent)} users in 90 days (+${fmtP(growth)})` : "Nobody enrolled in 90 days",
-    note: why,
+    key: "new_users",
+    label: "New users in 90 days",
+    ratio: clamp(growth / PR.new_users.full, 0, 1),
+    detail: recent ? `${fmtN(recent)} enrolled in 90 days, on top of ${fmtN(before)} (+${fmtP(growth)})` : "Nobody enrolled in 90 days",
+    note: `Counted instead of credits: ${creditsReason}.`,
   };
+}
+
+// % des inscrits qui ont démarré, sans ceux des 30 derniers jours (pas eu le
+// temps). Tous récents : l'onboarding terminé dit déjà s'ils s'y mettent.
+function startedMeasure(usage: ClientAdoption["usage"], pt: CoachingType): Measure {
+  const R = PR.started;
+  const all = usage[pt]?.all?.usage ?? null;
+  if (!all) return { reason: "no platform usage data yet" };
+  const d30 = usage[pt]?.d30?.usage ?? null;
+  const enrolled = Math.max(0, all.enrolled - (d30?.enrolled ?? 0));
+  if (enrolled >= R.min_enrolled) {
+    const started = clamp(all.started - (d30?.started ?? 0), 0, enrolled);
+    const rate = (started / enrolled) * 100;
+    return { key: "started", label: "Users who started", ratio: clamp(rate / R.full, 0, 1), detail: `${fmtP(rate)} started (${fmtN(started)} of ${fmtN(enrolled)}${d30?.enrolled ? " enrolled more than 30 days ago" : ""})` };
+  }
+  const done = all.onboarding.completed;
+  if (all.enrolled >= R.min_enrolled && done !== null) {
+    const rate = clamp((done / all.enrolled) * 100);
+    return { key: "onboarded", label: "Onboarding finished", ratio: clamp(rate / R.full, 0, 1), detail: `${fmtP(rate)} finished onboarding (${fmtN(done)} of ${fmtN(all.enrolled)})`, note: "Counted instead of started users: most enrolled less than 30 days ago." };
+  }
+  return { reason: `only ${users(all.enrolled)} enrolled` };
+}
+
+// Sessions par user démarré, même mesure et même cible que Retention (§3) ; à
+// défaut, la part de ceux qui s'arrêtent après une session.
+function depthMeasure(themes: ClientAdoption["themes"]): Measure {
+  const find = (key: string) => themes.retention.components.find((c) => c.key === key && c.status === "scored" && c.score !== null);
+  const depth = find("depth");
+  if (depth) return { key: "depth", label: "Sessions per user who started", ratio: (depth.score ?? 0) / 100, detail: depth.value_text, note: `Target: ${depth.target_text}.` };
+  const stopped = find("stopped_after_one");
+  if (stopped) return { key: "stopped_after_one", label: "Stopped after 1 session", ratio: (stopped.score ?? 0) / 100, detail: stopped.value_text, note: "Counted instead of sessions per user." };
+  return { reason: `fewer than ${MIN_SAMPLE} users started` };
+}
+
+// Les 30 points de l'usage : chaque mesure, sinon son repli ; les points d'une
+// mesure introuvable vont aux autres, le bloc pèse toujours 30.
+function usageSignals(a: PotentialInput): PotentialSignal[] {
+  const pt = a.primary_type;
+  const credits = creditsMeasure(a.consumption, pt);
+  const slots: Array<{ key: string; label: string; weight: number; m: Measure }> = [
+    { key: "consumption", label: "Credits used vs purchased", weight: PR.usage.consumption, m: isMeasured(credits) ? credits : newUsersMeasure(a.usage, pt, credits.reason) },
+    { key: "started", label: "Users who started", weight: PR.usage.started, m: startedMeasure(a.usage, pt) },
+    { key: "depth", label: "Sessions per user who started", weight: PR.usage.depth, m: depthMeasure(a.themes) },
+  ];
+  const total = slots.reduce((s, x) => s + (isMeasured(x.m) ? x.weight : 0), 0);
+  return slots.map(({ key, label, weight, m }): PotentialSignal => {
+    if (!isMeasured(m)) {
+      return { key, label, block: "usage", points: null, max: total ? 0 : weight, status: "skipped", detail: `Not measured: ${m.reason}.${total ? " Its points go to the other usage measures." : ""}` };
+    }
+    // 12 / 12 / 6 : entier quelle que soit la mesure absente.
+    const max = Math.round((PR.max.usage * weight) / total);
+    return { key: m.key, label: m.label, block: "usage", points: Math.round(max * m.ratio), max, status: "scored", detail: `${m.detail}.`, short: m.detail, note: m.note ?? null };
+  });
 }
 
 const shortDate = (iso: string | null | undefined) => {
   const d = iso ? new Date(iso) : null;
   return d && Number.isFinite(d.getTime()) ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/Paris" }) : null;
 };
+const sourceText = (s: { kind: string; date: string | null } | null | undefined) => (s ? [s.kind, shortDate(s.date)].filter(Boolean).join(", ") : null);
 
-// Demande n° 2 et humeur : ce que le client dit dans ses échanges des 90
-// derniers jours (juge de ton de health-summary.ts, relu au refresh de la fiche).
-function relationSignals(relation: PotentialRelation | null | undefined): PotentialSignal[] {
-  const tone = relation?.tone ?? null;
-  const expansion = { key: "expansion", label: "Expansion raised by the client", max: PR.max.expansion };
-  const mood = { key: "relationship", label: "Client relationship", max: PR.max.relationship };
-  if (!tone) {
-    const detail = relation?.tone_failed ? "The AI could not read the exchanges at the last refresh." : "No meeting or email from the client in 90 days.";
-    return [
-      { ...expansion, points: null, status: "skipped", detail },
-      { ...mood, points: null, status: "skipped", detail },
-    ];
-  }
-  const read = `${tone.meetings.length} meeting${tone.meetings.length === 1 ? "" : "s"}${tone.emails?.length ? ` and ${tone.emails.length} email${tone.emails.length === 1 ? "" : "s"}` : ""}`;
-  const ts = typeof tone.score === "number" ? ` (tone ${tone.score}/100)` : "";
-  const moodPoints = tone.label === "positive" ? PR.relationship.positive : tone.label === "neutral" ? PR.relationship.neutral : 0;
-  const toneLabel = `${tone.label.charAt(0).toUpperCase()}${tone.label.slice(1)}`;
-  const moodSignal: PotentialSignal = { ...mood, points: moodPoints, status: "scored", detail: `${toneLabel}${ts}: ${tone.reason}`, short: `${toneLabel} tone${typeof tone.score === "number" ? ` (${tone.score}/100)` : ""}` };
-
-  const x = tone.expansion;
-  let expSignal: PotentialSignal;
-  if (x === undefined) {
-    expSignal = { ...expansion, points: null, status: "skipped", detail: "Not read yet: read at the next refresh of the client file." };
-  } else if (x === null) {
-    expSignal = { ...expansion, points: null, status: "skipped", detail: "The AI saw one but could not quote it word for word: not counted." };
-  } else if (x.level === "none") {
-    expSignal = { ...expansion, points: 0, status: "scored", detail: `No expansion raised in the last ${read} (90 days).`, short: `None in the last ${read}` };
-  } else {
-    const src = x.source;
-    const when = src ? [src.kind === "meeting" ? "meeting" : "email", shortDate(src.date)].filter(Boolean).join(", ") : null;
-    expSignal = {
-      ...expansion,
-      points: x.level === "explicit" ? PR.expansion.explicit : PR.expansion.hint,
+// Les 50 points de la relation : la lecture approfondie des échanges, sinon la
+// lecture provisoire (ton + ancienne expansion), dite comme telle.
+function relationshipSignal(relation: PotentialRelation | null | undefined): PotentialSignal {
+  const max = PR.max.relationship;
+  const base = { key: "relationship", label: "Client relationship", block: "relationship" as const, max };
+  const R = PR.relationship;
+  const read = relation?.read ?? null;
+  if (read) {
+    const parts: PotentialPart[] = read.criteria.map((c) => {
+      const m = R.criteria[c.key];
+      return { key: c.key, label: RELATIONSHIP_LABEL[c.key], points: c.level === null ? null : Math.round((m * c.level) / 4), max: m, detail: c.reason, quote: c.quote, source: sourceText(c.source) };
+    });
+    const measured = parts.filter((p) => p.points !== null);
+    const over = measured.reduce((s, p) => s + p.max, 0);
+    // Critère sans preuve : la note se fait sur les autres, ramenée sur 50.
+    let points = over ? (measured.reduce((s, p) => s + (p.points ?? 0), 0) / over) * max : 0;
+    if (read.blocker) {
+      const minus = R.blocker[read.blocker.level];
+      points -= minus;
+      parts.push({ key: "blocker", label: read.blocker.level === "hard" ? "Blocker" : "Slowed down by", points: -minus, max: 0, detail: read.blocker.reason, quote: read.blocker.quote, source: sourceText(read.blocker.source) });
+    }
+    const n = read.meetings.length;
+    const e = read.emails.length;
+    return {
+      ...base,
+      points: Math.round(clamp(points, 0, max)),
       status: "scored",
-      detail: `${x.level === "explicit" ? "Asked for" : "Interest only"}: ${x.summary ?? "expansion mentioned"}${when ? ` (${when})` : ""}.`,
-      // L'extrait vérifié mot pour mot : la phrase ci-dessus est une reformulation de l'IA.
-      note: x.quote ? `Quote: "${x.quote.length > 220 ? `${x.quote.slice(0, 217).trimEnd()}...` : x.quote}"` : null,
+      detail: read.summary,
+      short: read.summary,
+      note: `Read on ${shortDate(read.read_at)}: ${n} meeting${n === 1 ? "" : "s"} and ${e} email${e === 1 ? "" : "s"} of the last 6 months.`,
+      parts,
     };
-    expSignal.short = expSignal.detail;
   }
-  return [expSignal, moodSignal];
+  const tone = relation?.tone ?? null;
+  const x = tone?.expansion;
+  if (!tone || !x || typeof tone.score !== "number") {
+    const detail = relation?.tone_failed ? "The AI could not read the exchanges at the last refresh." : tone ? "Not read yet: read at the next refresh of the client file." : "No meeting or email from the client to read.";
+    return { ...base, points: null, status: "skipped", detail };
+  }
+  const exp = x.level === "explicit" ? R.quick.explicit : x.level === "hint" ? R.quick.hint : 0;
+  const label = `${tone.label.charAt(0).toUpperCase()}${tone.label.slice(1)} tone (${tone.score}/100)`;
+  const heard = x.level === "none" ? "no expansion raised" : `${x.level === "explicit" ? "asked for" : "interest in"}: ${x.summary ?? "an expansion"}`;
+  return {
+    ...base,
+    points: Math.round((tone.score / 100) * R.quick.tone + exp),
+    status: "scored",
+    detail: `${label}, ${heard}.`,
+    short: `${label}, ${heard}`,
+    note: "Quick read, provisional: the in-depth read runs at the next refresh of the client file.",
+  };
 }
 
-/** Ton et expansion du dernier refresh de la fiche, pour le Potentiel. */
-export function relationOf(health: Pick<Health, "tone" | "breakdown"> | null | undefined): PotentialRelation {
-  return { tone: health?.tone ?? null, tone_failed: !!health?.breakdown?.some((d) => d.signal === "tone" && !!d.skipped) };
+/** Lecture des échanges au dernier refresh de la fiche, pour le Potentiel. */
+export function relationOf(health: Pick<Health, "tone" | "breakdown" | "relationship_read"> | null | undefined): PotentialRelation {
+  return { read: health?.relationship_read ?? null, tone: health?.tone ?? null, tone_failed: !!health?.breakdown?.some((d) => d.signal === "tone" && !!d.skipped) };
 }
 
 /**
- * Score 0-100 de la marge de développement, hors health (demande de Juliette).
- * Points gagnés / points des signaux mesurables : un signal sans donnée ne
- * compte ni pour ni contre. Il faut au moins 2 signaux mesurables, dont une
- * mesure de la demande (consommation, nouveaux inscrits ou expansion évoquée).
- * Calculé à chaque recalcul de l'usage et au refresh de la fiche (le ton y
- * change), à partir de l'usage stocké : aucun appel.
+ * Score 0-100 de la marge de développement, hors health (demande de Juliette) :
+ * relation 50, usage 30, notes 10, effectif 10 (Arthur, 2026-12-28). Points
+ * gagnés / points des blocs mesurables : un bloc sans donnée ne compte ni pour
+ * ni contre, mais sans la relation il n'y a pas de score. Calculé à chaque
+ * recalcul de l'usage et au refresh de la fiche, à partir de ce qui est stocké :
+ * aucun appel.
  */
-export function potentialOf(
-  a: Pick<ClientAdoption, "consumption" | "usage" | "ratings" | "hubspot" | "primary_type">,
-  relation: PotentialRelation | null | undefined,
-): Potential {
+export function potentialOf(a: PotentialInput, relation: PotentialRelation | null | undefined): Potential {
   const pt = a.primary_type;
-  const signals: PotentialSignal[] = [];
+  const signals: PotentialSignal[] = [relationshipSignal(relation), ...usageSignals(a)];
 
-  // 1. Consommation du contrat, sinon nouveaux inscrits.
-  const credits = creditsSignal(a.consumption, pt);
-  signals.push("signal" in credits ? credits.signal : newUsersSignal(a.usage, pt, credits.reason));
+  // Même note que le pilier Satisfaction (90 jours, sinon l'historique, 10 avis).
+  const rule = PR.rating[pt];
+  const pick = pickRating(a.ratings, pt);
+  const avg = pick?.stat.avg ?? null;
+  const sat = { key: "satisfaction", label: "Session ratings", block: "satisfaction" as const, max: PR.max.satisfaction };
+  if (!pick || avg === null) {
+    signals.push({ ...sat, points: null, status: "skipped", detail: a.ratings.all ? `Fewer than ${MIN_SAMPLE} ratings.` : "No ratings collected yet." });
+  } else {
+    signals.push({ ...sat, points: avg >= rule.full ? PR.rating.points.full : avg >= rule.good ? PR.rating.points.good : 0, status: "scored", detail: `${pick.label} ${statText(pick.stat)}`, short: statText(pick.stat) });
+  }
 
-  // 2 et 4. Expansion évoquée et ton du client.
-  const [expansion, mood] = relationSignals(relation);
-  signals.push(expansion);
-
-  // 3. Inscrits vs effectif : beaucoup de place = beaucoup de potentiel. Le plus
+  // Inscrits vs effectif : beaucoup de place = beaucoup de potentiel. Le plus
   // grand des deux types, jamais leur somme (une même personne a souvent les deux).
   const enrolledTotal =
     a.usage.human?.all?.usage || a.usage.ai?.all?.usage ? Math.max(a.usage.human?.all?.usage?.enrolled ?? 0, a.usage.ai?.all?.usage?.enrolled ?? 0) : null;
   const employees = a.hubspot?.employees ?? null;
-  const hc = { key: "headcount", label: "Enrolled vs company headcount", max: PR.max.headcount };
+  const hc = { key: "headcount", label: "Enrolled vs company headcount", block: "headcount" as const, max: PR.max.headcount };
   if (!employees || employees < PR.headcount.min_employees || enrolledTotal === null) {
     signals.push({ ...hc, points: null, status: "skipped", detail: !employees ? "No employee count on the HubSpot company." : employees < PR.headcount.min_employees ? "Company too small to measure room to grow." : "No platform usage data." });
   } else {
@@ -919,28 +985,12 @@ export function potentialOf(
     signals.push({ ...hc, points, status: "scored", detail: `${fmtN(enrolledTotal)} enrolled of ${fmtN(employees)} employees (${pctText})`, short: `${fmtN(enrolledTotal)} of ${fmtN(employees)} employees enrolled (${pctText})` });
   }
 
-  signals.push(mood);
-
-  // 5. Satisfaction des coachés : petit poids, elle compte déjà dans le health.
-  // Même note que le pilier Satisfaction (90 jours, sinon l'historique, 10 avis).
-  const rule = PR.rating[pt];
-  const pick = pickRating(a.ratings, pt);
-  const avg = pick?.stat.avg ?? null;
-  const sat = { key: "satisfaction", label: "Session ratings", max: PR.max.satisfaction };
-  if (!pick || avg === null) {
-    signals.push({ ...sat, points: null, status: "skipped", detail: a.ratings.all ? `Fewer than ${MIN_SAMPLE} ratings` : "No ratings collected yet" });
-  } else {
-    signals.push({ ...sat, points: avg >= rule.full ? PR.rating.points.full : avg >= rule.good ? PR.rating.points.good : 0, status: "scored", detail: `${pick.label} ${statText(pick.stat)}`, short: statText(pick.stat) });
-  }
-
   const scored = signals.filter((s) => s.status === "scored");
-  if (scored.length < 2) return { score: null, level: null, signals, reason: "Fewer than 2 measurable signals." };
-  if (!scored.some((s) => s.key === "consumption" || s.key === "new_users" || s.key === "expansion")) {
-    return { score: null, level: null, signals, reason: "Nothing measures demand yet: credits not comparable, too few users before the last 90 days, and no exchange to read." };
-  }
   const max = scored.reduce((s, x) => s + x.max, 0);
-  const got = scored.reduce((s, x) => s + (x.points ?? 0), 0);
-  const score = max > 0 ? Math.round((got / max) * 100) : null;
+  const none = (reason: string): Potential => ({ score: null, level: null, signals, reason, measured_points: max, total_points: POTENTIAL_TOTAL });
+  if (!scored.some((s) => s.block === "relationship")) return none("No exchange with the client has been read, and that is half of the score.");
+  if (scored.length < 2) return none("Only the relationship can be measured: no usage, rating or headcount.");
+  const score = Math.round((scored.reduce((s, x) => s + (x.points ?? 0), 0) / max) * 100);
   return { score, level: potentialLevel(score), signals, measured_points: max, total_points: POTENTIAL_TOTAL };
 }
 
@@ -1068,7 +1118,7 @@ export function computeAdoption(input: AdoptionInput): ClientAdoption {
     satisfaction_score: themes.satisfaction.score,
     scores_at: new Date().toISOString(),
     criteria: criteria(input, usage, ratings, pt, cons, pastPrimary),
-    potential: potentialOf({ consumption: cons, usage, ratings, hubspot: input.hubspot, primary_type: pt }, input.relation),
+    potential: potentialOf({ consumption: cons, usage, ratings, hubspot: input.hubspot, primary_type: pt, themes }, input.relation),
     programs,
     hubspot: input.hubspot,
     freshness: { nightly_at: nightlyAt, weekly_at: weeklyAt, stale },

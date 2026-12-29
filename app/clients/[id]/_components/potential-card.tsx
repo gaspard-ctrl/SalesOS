@@ -9,15 +9,20 @@ import { Card, CardHeader, Tag } from "./ui";
 
 // Carte "Potential" de Key insights (demande d'Arthur du 2026-12-22) : le score
 // et un fait par signal, sans points (la règle et les points sont dans le (i),
-// le détail dans l'onglet Usage). Dit sur combien de points le score repose :
+// le détail et les extraits du client dans l'onglet Usage). Dit sur combien de points le score repose :
 // un 100 mesuré sur la taille et les notes seules ne vaut pas un 100 complet.
 
 const ROW_LABEL: Record<string, string> = {
-  consumption: "Consumption",
-  new_users: "New users",
-  expansion: "Expansion",
-  headcount: "Room to grow",
   relationship: "Relationship",
+  consumption: "Credits used",
+  new_users: "New users",
+  started: "Started",
+  onboarded: "Onboarded",
+  depth: "Sessions",
+  stopped_after_one: "Stopped early",
+  headcount: "Headcount",
+  // Calculs d'avant le 2026-12-28.
+  expansion: "Expansion",
   satisfaction: "Ratings",
 };
 
@@ -37,8 +42,9 @@ export function PotentialCard({ potential, onOpen }: { potential: Potential; onO
   const p = potential;
   const missing = p.signals.filter((s) => s.status !== "scored");
   const partial = p.measured_points != null && p.total_points != null && p.measured_points < p.total_points;
-  // Pourquoi les nouveaux inscrits remplacent les crédits (l'extrait d'expansion reste dans le (i)).
-  const note = p.signals.find((s) => s.key === "new_users" && s.status === "scored")?.note ?? null;
+  // Ce qui a été lu, et pourquoi les nouveaux inscrits remplacent les crédits.
+  const noteOf = (key: string) => p.signals.find((s) => s.key === key && s.status === "scored")?.note ?? null;
+  const note = [noteOf("relationship"), noteOf("new_users")].filter(Boolean).join(" ") || null;
 
   return (
     <Card padding="16px 20px">

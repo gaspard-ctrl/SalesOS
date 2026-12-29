@@ -321,7 +321,7 @@ export function ClientsMap({ clients }: { clients: ClientPortfolioItem[] }) {
       {unplaced.length > 0 && (
         <section className="ds-card" style={{ flex: "1 1 100%", minWidth: 0, borderRadius: 14, padding: "14px 16px" }}>
           <h2 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: COLORS.ink0 }}>Not on the map ({unplaced.length})</h2>
-          <p style={{ margin: "4px 0 10px", fontSize: 12, color: COLORS.ink3, lineHeight: 1.45 }}>No potential score yet: not linked to the platform, usage not collected yet, or fewer than 2 measurable signals.</p>
+          <p style={{ margin: "4px 0 10px", fontSize: 12, color: COLORS.ink3, lineHeight: 1.45 }}>No potential score yet: not linked to the platform, or no exchange with the client read yet.</p>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: "6px 14px" }}>
             {unplaced.map((c) => (
               <Link key={c.id} href={`/clients/${c.id}`} title={c.company_name} style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, padding: "3px 0", fontSize: 12.5, color: COLORS.ink1, textDecoration: "none" }}>
