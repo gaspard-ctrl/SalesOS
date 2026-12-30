@@ -17,7 +17,7 @@ import { COLORS, SHADOWS } from "@/lib/design/tokens";
 
 // Pages où la pastille ne doit pas apparaître : le chat lui-même (redondant),
 // la page de connexion, le pokédex, le pot et People qui masquent déjà toute la navigation.
-const HIDDEN_PREFIXES = ["/sign-in", "/pokedex", "/pot", "/people"];
+const HIDDEN_PREFIXES = ["/sign-in", "/pokedex", "/people"];
 // `/` redirige vers l'accueil et ne rend rien, mais reste listée : la pastille
 // n'a aucune raison d'y clignoter le temps de la redirection.
 const HIDDEN_EXACT = ["/", "/chat"];

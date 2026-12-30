@@ -34,7 +34,6 @@ const TOOL_LABELS: Record<string, { emoji: string; label: string }> = {
   get_sales_activity: { emoji: "📞", label: "Reading sales activity" },
   get_lost_deals_to_reopen: { emoji: "🔁", label: "Reading lost deals to reopen" },
   get_deal_qualification: { emoji: "🧭", label: "Reading deal qualification" },
-  get_team_pot: { emoji: "💰", label: "Reading the team pot" },
   get_pipeline_sync: { emoji: "🔄", label: "Reading CoachelloHQ writes to HubSpot" },
   get_meeting_announcements: { emoji: "📅", label: "Reading meeting announcements" },
   get_account_meetings: { emoji: "🎙️", label: "Reading the account's meetings" },

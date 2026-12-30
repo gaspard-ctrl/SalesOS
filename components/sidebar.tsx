@@ -85,7 +85,7 @@ export default function Sidebar() {
   );
 
   // Sections à part, avec leur propre en-tête : pas de sidebar.
-  if (pathname?.startsWith("/pokedex") || pathname?.startsWith("/pot") || pathname?.startsWith("/people")) return null;
+  if (pathname?.startsWith("/pokedex") || pathname?.startsWith("/people")) return null;
 
   const desktopWidth = collapsed ? 56 : 208;
 

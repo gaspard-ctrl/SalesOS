@@ -26,7 +26,6 @@ import { salesActivityTools } from "./sales-activity";
 import { slackFeedsTools } from "./slack-feeds";
 import { lostDealsTools } from "./lost-deals";
 import { dealQualificationTools } from "./deal-qualification";
-import { teamPotTools } from "./team-pot";
 import { improvementPlanTools } from "./improvement-plan";
 import { pipelineSyncTools } from "./pipeline-sync";
 import { meetingAnnouncementsTools } from "./meeting-announcements";
@@ -70,7 +69,6 @@ export const MODULES: readonly ToolModule[] = [
   slackFeedsTools,
   lostDealsTools,
   dealQualificationTools,
-  teamPotTools,
   pipelineSyncTools,
   meetingAnnouncementsTools,
   accountMeetingsTools,

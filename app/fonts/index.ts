@@ -8,8 +8,7 @@ import localFont from "next/font/local";
 //
 // Fichiers : originaux de github.com/google/fonts (licence SIL OFL, conservée
 // dans les métadonnées de chaque fichier), réduits aux plages latin et
-// latin-ext, axe de graisse variable gardé (DM Sans et Inter : taille optique
-// figée à 14, celle que Google sert).
+// latin-ext, axe de graisse variable gardé.
 
 export const geist = localFont({ src: "./geist.woff2", weight: "100 900", display: "swap" });
 export const spaceGrotesk = localFont({ src: "./space-grotesk.woff2", weight: "300 700", display: "swap", variable: "--font-chats" });
